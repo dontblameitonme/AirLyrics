@@ -37,6 +37,21 @@ object AirUiTokens {
         const val Selected = 2
     }
 
+    object Button {
+        const val DefaultFillLight = 0.10f
+        const val DefaultFillDark = 0.14f
+        const val SelectedFillLight = 0.24f
+        const val SelectedFillDark = 0.28f
+        const val DefaultStrokeLight = 0.38f
+        const val DefaultStrokeDark = 0.42f
+        const val SelectedStrokeLight = 0.70f
+        const val SelectedStrokeDark = 0.72f
+        const val DangerFillLight = 0.04f
+        const val DangerFillDark = 0.03f
+        const val DangerStroke = 0.58f
+        const val DisabledAlpha = 0.5f
+    }
+
     object TextSize {
         const val Tiny = 11f
         const val Caption = 12f
@@ -49,6 +64,14 @@ object AirUiTokens {
     }
 
     object Motion {
+        const val InputDialogFadeInMs = 160L
+        const val InputDialogExitMs = 140L
+        const val InputDialogClosedScale = 0.94f
+        const val InputDialogTravelDp = 12
+        // AndroidX SpringForce: medium stiffness, medium-bouncy entry, critically damped exit.
+        const val InputDialogStiffness = 1500f
+        const val InputDialogOpenDamping = 0.5f
+        const val InputDialogCloseDamping = 1f
         const val TextScrollDelayMs = 700L
         const val TextScrollEndHoldMs = 1000L
         const val TextScrollDpPerSecond = 24
@@ -58,9 +81,15 @@ object AirUiTokens {
         const val PulseDownMs = 140L
         const val LayoutChangeMs = 170L
         const val PageEnterMs = 230L
+        const val PageExitMs = 120L
+        const val PageEnterDelayMs = 18L
         const val ChildEnterMs = 220L
         const val ChildDelayStepMs = 24L
         const val RefreshSpinMs = 420L
+        const val RefreshCheckInMs = 180L
+        const val RefreshCheckHoldMs = 700L
+        const val RefreshRestoreMs = 240L
+        const val RefreshRestoreStartRotation = -45f
         const val FeedbackInMs = 160L
         const val FeedbackOutMs = 240L
         const val FeedbackHoldMs = 900L
@@ -68,6 +97,13 @@ object AirUiTokens {
         const val SnackbarExitMs = 240L
         const val ThemePickerExpandMs = 190L
         const val LyricsSourceReorderMs = 250L
+        const val MediaPlayerEnterMs = 400L
+        const val MediaPlayerEnterScale = 0.94f
+        const val MediaPlayerEnterRiseDp = 14
+        const val MediaTextSwapMs = 420L
+        const val MediaSecondaryTextSwapMs = 330L
+        const val MediaStatusSwapMs = 180L
+        const val MediaArtworkSwapMs = 340L
 
         const val PressAlpha = 0.88f
         const val DefaultPressScale = 0.97f
@@ -89,12 +125,14 @@ object AirUiTokens {
         const val OptionColumns = 2
         const val SwatchColumns = 3
         const val ChildEnterMaxIndex = 8
-        const val PageEnterDistance = 26
+        const val PageEnterDistance = 16
         const val ChildEnterDistance = 12
         const val StatusIconSize = 22
         const val DialogCloseSize = 36
         const val ThemeToggleSize = 42
         const val ThemeAccentDotSize = 18
+        const val ThemeButtonStyleGlyphWidth = 22
+        const val ThemeButtonStyleGlyphHeight = 14
         const val ThemeAccentSwatchSize = 38
         const val ThemeAccentTouchSize = 48
         const val ThemePickerSlideDistance = 8
@@ -116,12 +154,8 @@ object AirUiTokens {
         const val DialogDimAmount = 0.28f
         const val TabTextSwapAlpha = 0.55f
         const val TabTextSwapScale = 0.92f
-        const val TabQuickScale = 1.14f
         const val TabUnselectedAlpha = 0.86f
         const val TabAnimationMs = 190L
-        const val NavTapDownMs = 70L
-        const val NavTapUpMs = 180L
-        const val NavTapOvershoot = 1.45f
         const val MediaDoneSettleMs = 130L
         const val MediaDoneRefreshMs = 260L
         const val MediaRefreshingMs = 650L

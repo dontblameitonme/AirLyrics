@@ -1,10 +1,8 @@
 use crate::diagnostics::LookupTrace;
 use crate::lrc;
-#[cfg(test)]
-use crate::matching::EARLY_ACCEPT_SCORE;
 use crate::matching::{
-    build_search_queries, is_confident_early_match, normalize_usable_lrc, score_candidate,
-    MatchMetadata, MatchScore, SearchQuery,
+    build_search_queries, is_confident_early_match, normalize_usable_lrc, MatchMetadata,
+    MatchScore, SearchQuery,
 };
 use crate::{begin_lookup_cancellation, check_lookup_cancelled, NativeResult};
 use musixmatch_inofficial::models::{
@@ -262,7 +260,8 @@ struct CandidateBatchStats {
     returned: usize,
     accepted: usize,
     duplicates: usize,
-    rejected_title: usize,
+    /// Candidates the confidence policy refused (title-only or version-conflicting matches).
+    rejected_evidence: usize,
 }
 
 #[derive(Default)]
@@ -284,10 +283,11 @@ impl CandidatePool {
             album: &track.album_name,
             duration_ms: candidate_duration_ms,
         };
-        let Some(match_score) = score_candidate(query, candidate) else {
-            stats.rejected_title = 1;
+        let Some(assessment) = crate::confidence::assess(query, candidate) else {
+            stats.rejected_evidence = 1;
             return stats;
         };
+        let match_score = assessment.score;
 
         let confident_early_match = is_confident_early_match(&match_score);
         let already_present = self.tracks.contains_key(&track.track_id);
@@ -323,7 +323,7 @@ impl CandidatePool {
                 total.returned += stats.returned;
                 total.accepted += stats.accepted;
                 total.duplicates += stats.duplicates;
-                total.rejected_title += stats.rejected_title;
+                total.rejected_evidence += stats.rejected_evidence;
                 total
             })
     }
@@ -1357,13 +1357,13 @@ fn trace_candidate_batch(
     trace.event(
         stage,
         format_args!(
-            "round={} outcome=ok requestMs={} returned={} accepted={} duplicate={} rejectedTitle={} pool={} topScore={} topTitleScore={} topArtistScore={} topEarly={} requestsUsed={}",
+            "round={} outcome=ok requestMs={} returned={} accepted={} duplicate={} rejectedEvidence={} pool={} topScore={} topTitleScore={} topArtistScore={} topEarly={} requestsUsed={}",
             round,
             started.elapsed().as_millis(),
             stats.returned,
             stats.accepted,
             stats.duplicates,
-            stats.rejected_title,
+            stats.rejected_evidence,
             pool.len(),
             format_optional_score(best.as_ref().map(|candidate| candidate.match_score.total)),
             format_optional_score(
@@ -1835,6 +1835,7 @@ mod tests {
         assert_eq!(pool.tracks.len(), 1);
         assert!(pool.best().expect("candidate").track.has_subtitles);
 
+        // A "(Live)" entry is a different recording: it must not be merged with the studio one.
         let mut flagged_pool = CandidatePool::default();
         flagged_pool.add(
             test_track(8, "Song (Live)", "Artist", "", 180, true, 80),
@@ -1845,8 +1846,8 @@ mod tests {
             metadata,
         );
         let retained = flagged_pool.best().expect("deduplicated candidate");
-        assert!(retained.track.has_subtitles);
-        assert_eq!(retained.track.track_name, "Song (Live)");
+        assert!(!retained.track.has_subtitles);
+        assert_eq!(retained.track.track_name, "Song");
     }
 
     #[tokio::test]
@@ -1980,7 +1981,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn low_score_candidate_is_finally_eligible_but_cannot_stop_searches_early() {
+    async fn title_only_candidate_is_not_eligible_at_any_stage() {
         let candidate = test_track(
             30,
             "Song",
@@ -1995,9 +1996,10 @@ mod tests {
             candidate.clone(),
             query("Song", "Query Artist", "Album", Some(180_000)),
         );
-        let scored = pool.best().expect("title-related candidate");
-        assert!(scored.match_score.total < EARLY_ACCEPT_SCORE);
-        assert!(!scored.confident_early_match);
+        assert!(
+            pool.tracks.is_empty(),
+            "a title-only candidate has no supporting evidence and must not enter the pool"
+        );
 
         let backend = FakeMusixmatchBackend::new(
             Err(missing("matcher.track")),
@@ -2014,47 +2016,32 @@ mod tests {
             [],
         );
 
-        let (result, _) =
-            run_fake_lookup(&backend, "Song (Live)", "Query Artist", Some(180_000)).await;
-        let found = result.expect("related candidate remains eligible at final selection");
-        assert_eq!(found.track.as_ref().map(|track| track.track_id), Some(30));
-        let calls = backend.calls();
-        let first_subtitle = calls
-            .iter()
-            .position(|call| call.starts_with("subtitle:"))
-            .expect("subtitle call");
-        assert_eq!(
-            calls[..first_subtitle]
-                .iter()
-                .filter(|call| call.starts_with("search:"))
-                .count(),
-            4
+        let (result, _) = run_fake_lookup(&backend, "Song", "Query Artist", Some(180_000)).await;
+        assert!(
+            result.is_err(),
+            "a title-only candidate must not be shown, however many searches ran"
         );
     }
 
     #[test]
-    fn missing_artist_and_version_or_duration_differences_do_not_reject() {
+    fn missing_artist_and_version_differences_lower_certainty() {
+        // No artist to corroborate the title: nothing to show automatically.
         let mut no_artist_pool = CandidatePool::default();
         no_artist_pool.add(
             test_track(4, "Song", "Known Artist", "", 180, true, 70),
             query("Song", "", "", None),
         );
-        assert_eq!(
-            no_artist_pool
-                .best()
-                .expect("title-only candidate")
-                .match_score
-                .artist_similarity,
-            None
-        );
+        assert!(no_artist_pool.tracks.is_empty());
 
-        let mut variant_pool = CandidatePool::default();
-        variant_pool.add(
-            test_track(5, "Song - Live", "Artist", "", 300, true, 70),
-            query("Song (Live)", "Artist", "", Some(180_000)),
+        // A large duration difference alone does not reject when the performer matches.
+        let mut duration_pool = CandidatePool::default();
+        duration_pool.add(
+            test_track(5, "Song", "Artist", "", 300, true, 70),
+            query("Song", "Artist", "", Some(180_000)),
         );
-        let variant = variant_pool.best().expect("related live variant");
-        assert_eq!(variant.match_score.version_penalty, 0.0);
+        let variant = duration_pool
+            .best()
+            .expect("performer-corroborated candidate");
         assert_eq!(variant.match_score.duration_similarity, Some(0.0));
     }
 
@@ -2134,9 +2121,10 @@ mod tests {
         );
 
         let ranked = pool.ranked();
+        // The artist-mismatched entry carries no corroborating evidence and never reaches ranking.
+        assert_eq!(ranked.len(), 2);
         assert_eq!(ranked[0].track.track_id, 21);
         assert_eq!(ranked[1].track.track_id, 20);
-        assert_eq!(ranked[2].track.track_id, 22);
     }
 
     #[test]
@@ -2293,5 +2281,139 @@ mod tests {
             merge_lrc_like_netease(original, None).as_deref(),
             Some(original)
         );
+    }
+}
+
+pub(crate) async fn manual(
+    request: &crate::manual::Request,
+    lookup: i64,
+) -> Result<serde_json::Value, String> {
+    use crate::manual::{ranked, Track as ManualTrack};
+    let client = get_client()?;
+    let t = &request.track;
+    if request.operation == "search" {
+        let mut query = client
+            .track_search()
+            .q_track(&t.title)
+            .s_track_rating(SortOrder::Desc);
+        if !t.artist.is_empty() {
+            query = query.q_artist(&t.artist);
+        }
+        let tracks = await_api(query.send(30, 1), lookup, "manual track.search")
+            .await
+            .map_err(|e| e.to_string())?;
+        let tracks = tracks
+            .into_iter()
+            .map(|v| ManualTrack {
+                id: v.track_id.to_string(),
+                title: v.track_name,
+                artist: v.artist_name,
+                album: v.album_name,
+                duration_ms: (v.track_length as u64) * 1000,
+                score: 0.0,
+            })
+            .collect();
+        Ok(serde_json::json!({"ok":true,"candidates":ranked(tracks,t)}))
+    } else {
+        let id = t.id.parse::<u64>().map_err(|_| "ParseError")?;
+        // Exact ID only: neither commontrack nor matcher may substitute another recording.
+        let subtitle = match await_api(
+            client.track_subtitle(TrackId::TrackId(id), SubtitleFormat::Lrc, None, None),
+            lookup,
+            "manual track.subtitle",
+        )
+        .await
+        {
+            Ok(subtitle) => subtitle,
+            Err(error) => return manual_subtitle_error(error),
+        };
+        let subtitle = match manual_subtitle(subtitle) {
+            Ok(subtitle) => subtitle,
+            Err(reason) => return Ok(crate::manual::unavailable(reason)),
+        };
+        let translated = if request.language.is_empty() {
+            None
+        } else {
+            match await_api(
+                client.track_lyrics_translation(TrackId::TrackId(id), &request.language),
+                lookup,
+                "manual translation",
+            )
+            .await
+            {
+                Ok(list) => translation_list_to_lrc(&subtitle.lrc, &list),
+                Err(e) if e.kind == FailureKind::Cancelled => return Err(e.to_string()),
+                Err(_) => None,
+            }
+        };
+        Ok(t.lyrics("musixmatch-rust", subtitle.lrc, translated))
+    }
+}
+
+// This endpoint looks up lyrics for the selected ID, not the existence of the song.
+// Missing subtitles are an empty manual choice; transport/access failures are not.
+fn manual_subtitle_error(error: LookupFailure) -> Result<serde_json::Value, String> {
+    if error.kind == FailureKind::NotFound {
+        Ok(crate::manual::unavailable(
+            crate::manual::UnavailableReason::SourceEmpty,
+        ))
+    } else {
+        Err(error.to_string())
+    }
+}
+
+fn manual_subtitle(
+    subtitle: Subtitle,
+) -> Result<FetchedSubtitle, crate::manual::UnavailableReason> {
+    let reason = if subtitle.subtitle_body.trim().is_empty() {
+        crate::manual::UnavailableReason::SourceEmpty
+    } else {
+        crate::manual::UnavailableReason::NoTimeline
+    };
+    validate_subtitle(subtitle, "manual track.subtitle").map_err(|_| reason)
+}
+
+#[cfg(test)]
+mod manual_tests {
+    use super::*;
+    #[test]
+    fn missing_manual_subtitle_is_selectable_empty_content() {
+        let error = LookupFailure::from_api("manual track.subtitle", MusixmatchApiError::NotFound);
+        let response = manual_subtitle_error(error).unwrap();
+        assert_eq!(response["ok"], true);
+        assert_eq!(response["content_state"], "empty");
+        assert_eq!(response["reason"], "source_empty");
+    }
+
+    #[test]
+    fn failed_manual_subtitle_requests_do_not_become_empty_content() {
+        for kind in [
+            FailureKind::Cancelled,
+            FailureKind::NeedCredential,
+            FailureKind::RateLimited,
+            FailureKind::Restricted,
+            FailureKind::Http,
+            FailureKind::Network,
+            FailureKind::Parse,
+            FailureKind::Unknown,
+            FailureKind::BudgetExhausted,
+        ] {
+            let error = LookupFailure::new(kind, "manual track.subtitle", "request failed");
+            assert!(manual_subtitle_error(error).is_err(), "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn manual_empty_body_and_invalid_timing_are_distinct() {
+        for (body, reason) in [
+            ("", crate::manual::UnavailableReason::SourceEmpty),
+            ("untimed", crate::manual::UnavailableReason::NoTimeline),
+            ("[00:01.00]", crate::manual::UnavailableReason::NoTimeline),
+        ] {
+            let subtitle: Subtitle = serde_json::from_value(serde_json::json!({"subtitle_id":1,"subtitle_length":180,"updated_time":"2024-01-01T00:00:00Z","subtitle_body":body})).unwrap();
+            assert_eq!(manual_subtitle(subtitle).err(), Some(reason));
+        }
+        let subtitle: Subtitle = serde_json::from_value(serde_json::json!({"subtitle_id":1,"subtitle_length":180,"updated_time":"2024-01-01T00:00:00Z","subtitle_body":"[00:01.00]Hello"})).unwrap();
+        assert!(manual_subtitle(subtitle).is_ok());
     }
 }

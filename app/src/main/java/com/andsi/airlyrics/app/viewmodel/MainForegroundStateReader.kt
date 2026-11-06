@@ -8,6 +8,7 @@ import com.andsi.airlyrics.lyrics.storage.LyricsStorage
 import com.andsi.airlyrics.media.CurrentMediaReader
 import com.andsi.airlyrics.media.resolveMediaSongMetadata
 import com.andsi.airlyrics.media.MediaSourceStore
+import com.andsi.airlyrics.media.mediaArtwork
 import com.andsi.airlyrics.settings.store.FloatingLyricsStyleStore
 import com.andsi.airlyrics.settings.store.QuickFloatingStore
 
@@ -17,7 +18,8 @@ internal fun interface ForegroundSnapshotReader {
 }
 
 internal class MainForegroundStateReader(
-    context: Context
+    context: Context,
+    private val mediaPlayerOrder: MediaPlayerOrder = MediaPlayerOrder()
 ) : ForegroundSnapshotReader {
     private val appContext = context.applicationContext
 
@@ -43,12 +45,16 @@ internal class MainForegroundStateReader(
     }
 
     private fun readMediaSnapshot(): MediaUiSnapshot {
-        val controllers = CurrentMediaReader
+        val controllersByPackage = CurrentMediaReader
             .selectedControllersByPackage(CurrentMediaReader.getActiveControllers(appContext))
-            .values
-            .toList()
+        val controllers = mediaPlayerOrder.reconcile(controllersByPackage)
+        val selectedPackage = MediaSourceStore.getSelectedPackage(appContext)
         return MediaUiSnapshot(
-            selectedPackage = MediaSourceStore.getSelectedPackage(appContext),
+            selectedPackage = selectedPackage,
+            selectedArtworkKey = CurrentMediaReader.bestController(
+                controllersByPackage.values.toList(), selectedPackage
+            )
+                ?.metadata.mediaArtwork()?.refreshKey,
             players = controllers.map { controller ->
                 val song = resolveMediaSongMetadata(controller.packageName, controller.metadata)
                 MediaPlayerUiSnapshot(

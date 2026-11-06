@@ -2,14 +2,15 @@ package com.andsi.airlyrics.ui.pages.floating.sections
 
 import com.andsi.airlyrics.ui.state.FloatingPanelId
 import android.widget.LinearLayout
+import com.andsi.airlyrics.core.model.WordByWordAnimationMode
 import com.andsi.airlyrics.R
 import com.andsi.airlyrics.i18n.localizedLyricsSwitchAnimationTitle
 import com.andsi.airlyrics.core.model.LyricsSwitchAnimationMode
 import com.andsi.airlyrics.ui.model.KeyedOptionItem
 import com.andsi.airlyrics.ui.pages.floating.FloatingPageScope
+import com.andsi.airlyrics.ui.pages.floating.compactColorSummary
 import com.andsi.airlyrics.ui.pages.floating.floatingSectionTitle
 import com.andsi.airlyrics.ui.pages.floating.openPanel
-import com.andsi.airlyrics.core.color.AirColorUtils
 
 internal fun FloatingPageScope.addAnimationSection(list: LinearLayout) = with(host) {
     list.addView(floatingSectionTitle(getString(R.string.ui_animation)))
@@ -53,13 +54,22 @@ internal fun FloatingPageScope.addAnimationSection(list: LinearLayout) = with(ho
                                 applyWordByWordLyricsChanged(false)
                             }
                         )))
+                        addView(floatingSectionTitle(getString(R.string.ui_word_animation)))
+                        addView(liveOptionGrid(WordByWordAnimationMode.entries.map { mode ->
+                            KeyedOptionItem(mode.key,
+                                getString(if (mode == WordByWordAnimationMode.CLASSIC) R.string.ui_animation_classic else R.string.ui_animation_spicy),
+                                wordByWordAnimationMode() == mode) {
+                                setWordByWordAnimationMode(mode)
+                                applyLyricsDisplaySettingsChanged()
+                            }
+                        }))
                     }
                 }
             ),
             trackedFloatingTile(
                 id = FloatingPanelId.HIGHLIGHT_COLOR,
                 title = getString(R.string.ui_highlight_color),
-                subtitle = AirColorUtils.colorSummary(style().wordByWordHighlightColor),
+                subtitle = compactColorSummary(style().wordByWordHighlightColor),
                 iconRes = R.drawable.ic_air_highlight,
                 onClick = { tile ->
                     openPanel(

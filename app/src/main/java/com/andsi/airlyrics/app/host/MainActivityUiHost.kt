@@ -1,5 +1,7 @@
 package com.andsi.airlyrics.app.host
 
+import com.andsi.airlyrics.floating.FloatingLyricsTextView
+
 import com.andsi.airlyrics.app.interaction.DraftReaderContent
 import com.andsi.airlyrics.app.interaction.LyricsDraftStore
 import com.andsi.airlyrics.app.interaction.MainOperationConfirmations
@@ -7,6 +9,8 @@ import com.andsi.airlyrics.app.interaction.toOperationTarget
 import com.andsi.airlyrics.ui.model.OperationConfirmations
 import com.andsi.airlyrics.ui.model.ReaderContent
 
+import com.andsi.airlyrics.core.model.WordByWordAnimationMode
+import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.media.session.MediaController
@@ -30,8 +34,10 @@ import com.andsi.airlyrics.app.MainGraph
 import com.andsi.airlyrics.app.platform.AppNightMode
 import com.andsi.airlyrics.app.render.MainActivityViewRefs
 import com.andsi.airlyrics.core.color.AirColorUtils
+import com.andsi.airlyrics.core.model.ButtonStyle
 import com.andsi.airlyrics.core.model.FloatingLyricsStyle
 import com.andsi.airlyrics.core.model.LyricsContentDisplayMode
+import com.andsi.airlyrics.core.model.LyricsScriptPreference
 import com.andsi.airlyrics.core.model.LyricsLineDisplayMode
 import com.andsi.airlyrics.core.model.LyricsSwitchAnimationMode
 import com.andsi.airlyrics.core.model.PlainLyricsSearchSource
@@ -45,7 +51,10 @@ import com.andsi.airlyrics.i18n.lyrics.localizedLocalLyricsType
 import com.andsi.airlyrics.i18n.lyrics.localizedLocalPlainLyricsSource
 import com.andsi.airlyrics.lyrics.storage.LyricsStorage
 import com.andsi.airlyrics.media.CurrentMediaReader
+import com.andsi.airlyrics.media.MediaArtwork
 import com.andsi.airlyrics.media.MediaSourceStore
+import com.andsi.airlyrics.media.mediaArtwork
+import com.andsi.airlyrics.media.mediaArtworkRefreshKey
 import com.andsi.airlyrics.media.resolveMediaSongMetadata
 import com.andsi.airlyrics.media.displayText
 import com.andsi.airlyrics.media.toSongIdentity
@@ -59,6 +68,7 @@ import com.andsi.airlyrics.settings.store.ThemeSettingsStore
 import com.andsi.airlyrics.ui.model.CurrentLyricsUiState
 import com.andsi.airlyrics.ui.model.CurrentMediaUiInfo
 import com.andsi.airlyrics.ui.model.FloatingFocusBubbleHandle
+import com.andsi.airlyrics.ui.model.FloatingPreviewHighlightProgress
 import com.andsi.airlyrics.ui.model.FloatingSettingTile
 import com.andsi.airlyrics.ui.model.KeyedOptionItem
 import com.andsi.airlyrics.ui.model.LanguageOptionUiItem
@@ -85,7 +95,7 @@ import kotlin.math.roundToInt
 
 /** Bridges handwritten main UI helpers to the UI-facing host boundary. */
 internal class MainActivityUiHost(
-    private val graph: MainGraph
+    private val graph: MainGraph,
 ) : MainUiHost(graph.activity, { graph.state }) {
     private val viewRefs: MainActivityViewRefs
         get() = graph.viewRefs
@@ -102,6 +112,7 @@ internal class MainActivityUiHost(
         if (batchLyricsSession.begin(items, delete) && !delete) graph.launchers.selectBatchLyricsFiles()
     }
     override val interactions get() = graph.viewModel.interactions
+    override val mascotSession get() = graph.viewModel.mascotSession
 
     var editorObserverInstalled = false
     var editorChangeCallback: ((LocalLyricsUiChange) -> Unit)? = null
@@ -116,7 +127,14 @@ internal class MainActivityUiHost(
             deleteCurrent = graph.viewModel::deleteLyricsForTarget,
             search = { graph.viewModel.searchOnlineLyrics(it) },
             searchWithMode = { media, mode -> graph.viewModel.searchOnlineLyrics(media, mode) },
-            deleteEditor = { editorSession.delete() }
+            deleteEditor = {
+                if (savedLyricsDeletionRefresh != null) {
+                    editorSession.state.value?.item?.run {
+                        savedLyricsDeletionPending = setOf(indexKey.ifBlank { "root:$name" })
+                    }
+                }
+                editorSession.delete()
+            },
         )
     }
 
@@ -162,6 +180,10 @@ internal class MainActivityUiHost(
         graph.uiInvalidator.rebuildCurrentPage(animateContent, animateTabs)
     }
 
+    override fun refreshMediaContent() {
+        graph.uiInvalidator.refreshMediaContent()
+    }
+
     override fun rebuildMainView() {
         graph.uiInvalidator.recreateMainView()
     }
@@ -173,22 +195,37 @@ internal class MainActivityUiHost(
     override fun availableThemeAccents(): List<ThemeAccent> = ThemeAccent.entries.filter {
         it != ThemeAccent.DYNAMIC || ThemeSettingsStore.isDynamicColorAvailable()
     }
+    override fun buttonStyle(): ButtonStyle = ThemeSettingsStore.getButtonStyle(this)
 
     override fun getActiveMediaControllers(): List<MediaController> = graph.mediaSourceController.getActiveControllers()
     override fun mediaPageState(): MediaPageState {
-        val controllers = CurrentMediaReader.selectedControllersByPackage(getActiveMediaControllers())
-            .values
-            .toList()
+        val controllersByPackage = CurrentMediaReader.selectedControllersByPackage(getActiveMediaControllers())
+        val controllers = graph.viewModel.mediaPlayerOrder.reconcile(controllersByPackage)
         val selectedPackage = MediaSourceStore.getSelectedPackage(this)
-        val selectedController = CurrentMediaReader.bestController(controllers, selectedPackage)
+        val selectedController = CurrentMediaReader.bestController(
+            controllersByPackage.values.toList(), selectedPackage
+        )
         val song = selectedController?.let { resolveMediaSongMetadata(it.packageName, it.metadata) }
+        val artwork = selectedController?.metadata.mediaArtwork()
         return MediaPageState(
             controllers = controllers,
             selectedPackage = selectedPackage,
             selectedController = selectedController,
             selectedTitle = song?.title,
-            selectedArtist = song?.artist
+            selectedArtist = song?.artist,
+            selectedArtworkBitmap = (artwork as? MediaArtwork.BitmapImage)?.bitmap,
+            selectedArtworkUri = (artwork as? MediaArtwork.UriImage)?.uri
         )
+    }
+    override fun mediaArtworkRefreshKey(bitmap: Bitmap, contentKey: String): String {
+        if (bitmap.config != Bitmap.Config.HARDWARE) return bitmap.mediaArtworkRefreshKey(contentKey)
+        return try {
+            bitmap.copy(Bitmap.Config.ARGB_8888, false)?.let { copy ->
+                try { copy.mediaArtworkRefreshKey() } finally { copy.recycle() }
+            }
+        } catch (_: RuntimeException) {
+            null
+        } ?: bitmap.mediaArtworkRefreshKey(contentKey)
     }
     override fun getAppName(packageName: String): String = graph.mediaSourceController.getAppName(packageName)
     override fun openNowPlayingSession(listener: NowPlayingListener): NowPlayingSession =
@@ -238,7 +275,8 @@ internal class MainActivityUiHost(
     override fun dismissMessage() = graph.feedback.dismiss()
 
     override fun refreshMediaButton(): View = refreshMediaButtonImpl()
-    override fun mediaSourceCard(controller: MediaController, selected: Boolean): View = mediaSourceCardImpl(controller, selected)
+    override fun mediaSourceCard(controller: MediaController, selected: Boolean): com.andsi.airlyrics.ui.model.MediaSourceCardBinding =
+        mediaSourceCardImpl(controller, selected)
 
     override fun optionGrid(items: List<OptionItem>): LinearLayout = optionGridImpl(items)
     override fun liveOptionGrid(items: List<KeyedOptionItem>): LinearLayout = liveOptionGridImpl(items)
@@ -328,8 +366,8 @@ internal class MainActivityUiHost(
     }
 
     override fun floatingPreviewText(text: CharSequence, style: FloatingLyricsStyle): TextView {
-        return TextView(this).apply {
-            this.text = text
+        return FloatingLyricsTextView(this).apply {
+            updateFloatingPreviewText(this, text)
             val params = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
@@ -339,6 +377,25 @@ internal class MainActivityUiHost(
             applyFloatingPreviewStyle(style)
         }
     }
+
+    override fun updateFloatingPreviewText(view: TextView, text: CharSequence) =
+        updatePreviewLyricsText(view, text)
+
+    override fun hasAnimatedFloatingPreviewHighlight(view: TextView): Boolean =
+        hasAnimatedPreviewLyricsHighlight(view)
+
+    override fun animateFloatingPreviewText(view: TextView, durationMs: Long, offsetY: Float, scale: Float) =
+        animatePreviewLyricsText(view, durationMs, offsetY, scale)
+
+    override fun classicPreviewProgressForLine(lineText: String): (Long) -> FloatingPreviewHighlightProgress =
+        createClassicPreviewProgress(lineText)
+
+    override fun applyAnimatedFloatingPreviewHighlight(
+        text: android.text.SpannableStringBuilder,
+        currentLine: String,
+        start: Int,
+        color: Int
+    ) = applyPreviewLyricsHighlight(text, currentLine, start, color)
 
     override fun TextView.applyFloatingPreviewStyle(style: FloatingLyricsStyle) {
         val thumbnailTextSizeSp = previewTextSizeSp(style.textSizeSp, lyricsLineDisplayMode())
@@ -403,14 +460,24 @@ internal class MainActivityUiHost(
     override fun applyFloatingCornerRadius(radiusDp: Int) = graph.floatingController.applyCornerRadius(radiusDp)
     override fun applyFloatingWordByWordHighlightColor(color: Int) = graph.floatingController.applyWordByWordHighlightColor(color)
     override fun lyricsContentDisplayMode(): LyricsContentDisplayMode = LyricsSettingsStore.getContentDisplayMode(this)
+    override fun lyricsScriptPreference(): LyricsScriptPreference =
+        LyricsSettingsStore.getScriptPreference(this)
+
     override fun lyricsLineDisplayMode(): LyricsLineDisplayMode = LyricsSettingsStore.getLineDisplayMode(this)
     override fun lyricsSwitchAnimationMode(): LyricsSwitchAnimationMode = LyricsSettingsStore.getSwitchAnimationMode(this)
+    override fun wordByWordAnimationMode() = LyricsSettingsStore.getWordByWordAnimationMode(this)
+    override fun setWordByWordAnimationMode(mode: WordByWordAnimationMode) = LyricsSettingsStore.setWordByWordAnimationMode(this, mode)
     override fun wordByWordLyricsEnabled(): Boolean = LyricsSettingsStore.isWordByWordLyricsEnabled(this)
     override fun setLyricsContentDisplayMode(mode: LyricsContentDisplayMode) = LyricsSettingsStore.setContentDisplayMode(this, mode)
     override fun setLyricsLineDisplayMode(mode: LyricsLineDisplayMode) = LyricsSettingsStore.setLineDisplayMode(this, mode)
+    override fun setLyricsScriptPreference(preference: LyricsScriptPreference) {
+        LyricsSettingsStore.setScriptPreference(this, preference)
+    }
+
     override fun setLyricsSwitchAnimationMode(mode: LyricsSwitchAnimationMode) = LyricsSettingsStore.setSwitchAnimationMode(this, mode)
     override fun setWordByWordLyricsEnabled(enabled: Boolean) = LyricsSettingsStore.setWordByWordLyricsEnabled(this, enabled)
     override fun notifyFloatingStyleChanged() = graph.floatingController.notifyStyleChanged()
+    override fun notifyFloatingTextChanged() = graph.floatingController.notifyTextChanged()
 
     override fun settingsHomeHeader(): View = settingsHomeHeaderImpl()
     override fun settingsBackHeader(title: String, subtitle: String, titleAction: View?, inlineTitleAction: View?): View =
@@ -441,7 +508,7 @@ internal class MainActivityUiHost(
 
     private val readGenerations = mutableMapOf<LyricsReadKind, Long>()
 
-    private fun loadLyrics(kind: LyricsReadKind, force: Boolean, deliver: (LyricsReadSnapshot) -> Unit) {
+    private fun loadLyrics(kind: LyricsReadKind, force: Boolean, deliver: (LyricsReadSnapshot, Boolean) -> Unit) {
         val generation = (readGenerations[kind] ?: 0L) + 1
         readGenerations[kind] = generation
         val uiGeneration = currentUiGeneration()
@@ -454,29 +521,39 @@ internal class MainActivityUiHost(
                         showMessage(R.string.ui_read_failed)
                         LyricsReadSnapshot(null, null, wordByWord = false, wordEnabled = false, 0L, null, emptyList())
                     }
-                    deliver(snapshot)
+                    deliver(snapshot, result.isSuccess)
                 }
             }
         }
     }
 
-    override fun loadCurrentLyrics(force: Boolean, deliver: (CurrentLyricsUiState) -> Unit) =
-        loadLyrics(LyricsReadKind.CURRENT, force) { data ->
-            val info = data.info
-            deliver(CurrentLyricsUiState(data.media?.toUiInfo(), info?.let { localizedLocalPlainLyricsSource(it) },
-                info?.friendlyTitle,
-                data.deletable.all,
-                data.wordByWord, data.wordEnabled, data.offset, data.media?.toOperationTarget(),
-                data.deletable.plain, data.deletable.wordByWord))
+    override fun loadCurrentLyrics(force: Boolean, deliver: (CurrentLyricsUiState, Boolean) -> Unit) =
+        loadLyrics(LyricsReadKind.CURRENT, force) { data, readSucceeded ->
+            val (media, info, wordByWord, wordEnabled, offset, _, _, deletable) = data
+            deliver(
+                CurrentLyricsUiState(
+                    media?.toUiInfo(),
+                    info?.let { localizedLocalPlainLyricsSource(it) },
+                    info?.friendlyTitle,
+                    deletable.all,
+                    wordByWord,
+                    wordEnabled,
+                    offset,
+                    media?.toOperationTarget(),
+                    deletable.plain,
+                    deletable.wordByWord,
+                ),
+                readSucceeded,
+            )
         }
 
-    override fun loadRecentLyrics(force: Boolean, deliver: (RecentLyricsUiState) -> Unit) =
-        loadLyrics(LyricsReadKind.RECENT, force) { data ->
-            deliver(RecentLyricsUiState(data.current?.let(::toUiItem), data.items.map(::toUiItem), data.media?.toUiInfo()))
+    override fun loadRecentLyrics(force: Boolean, deliver: (RecentLyricsUiState, Boolean) -> Unit) =
+        loadLyrics(LyricsReadKind.RECENT, force) { data, readSucceeded ->
+            deliver(RecentLyricsUiState(data.current?.let(::toUiItem), data.items.map(::toUiItem), data.media?.toUiInfo()), readSucceeded)
         }
 
     override fun loadSavedLyrics(force: Boolean, deliver: (SavedLyricsUiState) -> Unit) =
-        loadLyrics(LyricsReadKind.SAVED, force) { data -> deliver(SavedLyricsUiState(data.items.map(::toUiItem))) }
+        loadLyrics(LyricsReadKind.SAVED, force) { data, _ -> deliver(SavedLyricsUiState(data.items.map(::toUiItem))) }
 
     override fun currentLyricsState(): CurrentLyricsUiState {
         val media = graph.viewModel.currentMediaInfo()
@@ -604,6 +681,13 @@ internal class MainActivityUiHost(
         }
     }
 
+    fun selectButtonStyle(style: ButtonStyle) {
+        if (style == buttonStyle()) return
+        applyPaletteChange {
+            ThemeSettingsStore.setButtonStyle(this, style)
+        }
+    }
+
     private fun applyPaletteChange(updateSetting: () -> Unit) {
         updateSetting()
         applySystemBarsTheme()
@@ -668,20 +752,22 @@ private fun MainActivityUiHost.currentLocalLyricsItem(media: com.andsi.airlyrics
         artist = media.artist,
         duration = media.durationMs
     )
-    return LyricsStorage.LocalLyricsItem(
-        name = info.plainFileName,
-        modifiedTimeMillis = info.updatedAt,
-        sizeBytes = LyricsStorage.localLyricsFileSize(this, info.plainFileName),
-        title = info.title,
-        artist = info.artist,
-        album = info.album,
-        durationMs = info.durationMs,
-        indexKey = info.indexKey,
-        source = info.plainSource,
-        provider = info.plainProvider,
-        hasPlainLyrics = true,
-        hasWordByWordLyrics = hasWordByWordLyrics
-    ).let { toUiItem(it) }
+    return toUiItem(
+        LyricsStorage.LocalLyricsItem(
+            name = info.plainFileName,
+            modifiedTimeMillis = info.updatedAt,
+            sizeBytes = LyricsStorage.localLyricsFileSize(this, info.plainFileName),
+            title = info.title,
+            artist = info.artist,
+            album = info.album,
+            durationMs = info.durationMs,
+            indexKey = info.indexKey,
+            source = info.plainSource,
+            provider = info.plainProvider,
+            hasPlainLyrics = true,
+            hasWordByWordLyrics = hasWordByWordLyrics,
+        ),
+    )
 }
 
 private fun MainActivityUiHost.toUiItem(item: LyricsStorage.LocalLyricsItem): LocalLyricsUiItem {

@@ -1,10 +1,12 @@
 package com.andsi.airlyrics.ui.model
 
+import com.andsi.airlyrics.core.model.WordByWordAnimationMode
 import android.widget.LinearLayout
 import android.widget.TextView
 import com.andsi.airlyrics.core.model.FloatingLyricsPreset
 import com.andsi.airlyrics.core.model.FloatingLyricsStyle
 import com.andsi.airlyrics.core.model.LyricsContentDisplayMode
+import com.andsi.airlyrics.core.model.LyricsScriptPreference
 import com.andsi.airlyrics.core.model.LyricsLineDisplayMode
 import com.andsi.airlyrics.core.model.LyricsSwitchAnimationMode
 
@@ -12,6 +14,14 @@ internal data class FloatingFocusBubbleHandle(
     val view: LinearLayout,
     val rebuildContent: () -> Unit,
     val updateResetAction: (Boolean, Boolean) -> Unit
+)
+
+internal data class FloatingPreviewHighlightProgress(
+    val completedEnd: Int,
+    val activeStart: Int,
+    val activeEnd: Int,
+    val activeFraction: Float,
+    val hasActiveCharacter: Boolean
 )
 
 internal interface FloatingUiHost {
@@ -44,6 +54,16 @@ internal interface FloatingUiHost {
     fun displayScopeSummary(): String
     fun hasUsageStatsAccess(): Boolean
     fun floatingPreviewText(text: CharSequence, style: FloatingLyricsStyle): TextView
+    fun updateFloatingPreviewText(view: TextView, text: CharSequence)
+    fun hasAnimatedFloatingPreviewHighlight(view: TextView): Boolean
+    fun animateFloatingPreviewText(view: TextView, durationMs: Long, offsetY: Float, scale: Float)
+    fun classicPreviewProgressForLine(lineText: String): (Long) -> FloatingPreviewHighlightProgress
+    fun applyAnimatedFloatingPreviewHighlight(
+        text: android.text.SpannableStringBuilder,
+        currentLine: String,
+        start: Int,
+        color: Int
+    )
     fun TextView.applyFloatingPreviewStyle(style: FloatingLyricsStyle)
     fun applyFloatingPreset(preset: String)
     fun applyFloatingStyle(style: FloatingLyricsStyle)
@@ -62,12 +82,17 @@ internal interface FloatingUiHost {
     fun applyFloatingCornerRadius(radiusDp: Int)
     fun applyFloatingWordByWordHighlightColor(color: Int)
     fun lyricsContentDisplayMode(): LyricsContentDisplayMode
+    fun lyricsScriptPreference(): LyricsScriptPreference
     fun lyricsLineDisplayMode(): LyricsLineDisplayMode
     fun lyricsSwitchAnimationMode(): LyricsSwitchAnimationMode
+    fun wordByWordAnimationMode(): WordByWordAnimationMode
+    fun setWordByWordAnimationMode(mode: WordByWordAnimationMode)
     fun wordByWordLyricsEnabled(): Boolean
     fun setLyricsContentDisplayMode(mode: LyricsContentDisplayMode)
+    fun setLyricsScriptPreference(preference: LyricsScriptPreference)
     fun setLyricsLineDisplayMode(mode: LyricsLineDisplayMode)
     fun setLyricsSwitchAnimationMode(mode: LyricsSwitchAnimationMode)
     fun setWordByWordLyricsEnabled(enabled: Boolean)
     fun notifyFloatingStyleChanged()
+    fun notifyFloatingTextChanged()
 }

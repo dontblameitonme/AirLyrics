@@ -4,6 +4,7 @@ import android.os.Handler
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
+import com.andsi.airlyrics.core.model.ButtonStyle
 import com.andsi.airlyrics.core.model.ThemeAccent
 import com.andsi.airlyrics.ui.navigation.Page
 import com.andsi.airlyrics.ui.refs.FloatingPageRefs
@@ -24,15 +25,18 @@ internal interface MainChromeHost {
         animateTabs: Boolean = true
     )
 
+    /** Updates mounted Media content while keeping its cards and controls in place. */
+    fun refreshMediaContent()
+
     fun rebuildMainView()
     fun dp(value: Int): Int
     fun isDarkTheme(): Boolean
     fun themeAccent(): ThemeAccent
-
     /** Seed for runtime tonal accents (Monet / cover); null for presets. */
     fun themeSeed(): Int? = themeSeedFor(themeAccent())
     fun themeSeedFor(accent: ThemeAccent): Int? = null
 
     /** Accents selectable on this device (Monet needs Android 12+). */
     fun availableThemeAccents(): List<ThemeAccent> = ThemeAccent.entries.filter { it != ThemeAccent.DYNAMIC }
+    fun buttonStyle(): ButtonStyle
 }

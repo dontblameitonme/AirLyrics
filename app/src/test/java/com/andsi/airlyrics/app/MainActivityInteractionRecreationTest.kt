@@ -11,9 +11,11 @@ import android.content.pm.ResolveInfo
 import android.os.Bundle
 import android.view.View
 import android.widget.EditText
+import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.ListView
 import android.widget.TextView
+import androidx.recyclerview.widget.RecyclerView
 import androidx.test.core.app.ApplicationProvider
 import com.andsi.airlyrics.R
 import com.andsi.airlyrics.core.model.SongIdentity
@@ -24,6 +26,7 @@ import com.andsi.airlyrics.settings.store.FloatingLyricsStyleStore
 import com.andsi.airlyrics.settings.store.DisplayScopeStore
 import com.andsi.airlyrics.ui.navigation.Page
 import com.andsi.airlyrics.ui.state.FloatingPanelId
+import com.google.android.material.bottomsheet.BottomSheetDialog
 import java.io.File
 import org.junit.After
 import org.junit.Assert.*
@@ -103,37 +106,115 @@ class MainActivityInteractionRecreationTest {
         assertNull(activity.graph.viewModel.interactions.read("formatGuide"))
     }
 
-    @Test fun editingDraftAndSelectionRestoreAndCancelDoesNotSaveLyrics() {
-        val editor = openEditor()
-        editor.setText("[00:01.00]unsaved draft")
-        editor.setSelection(4, 9)
+    @Test fun editingDraftRestoresAndCancelDoesNotSaveLyrics() {
+        openEditor()
+        editFirstLine("unsaved draft")
+        assertEquals("[00:01.00]unsaved draft", activity.graph.uiHost.editorSession.state.value?.text)
         val oldDialog = latestDialog()
         controller.recreate(); settle()
-        await { latestDialogOrNull()?.let { descendants(it.window!!.decorView).any { v -> v is EditText } } == true }
-        val restored = descendants(latestDialog().window!!.decorView).filterIsInstance<EditText>().single()
+        await { editorRowOrNull()?.contentDescription == "[00:01.00], unsaved draft" }
         assertFalse(oldDialog.isShowing)
-        assertEquals("[00:01.00]unsaved draft", restored.text.toString())
-        assertEquals(4, restored.selectionStart)
-        assertEquals(9, restored.selectionEnd)
+        assertEquals("[00:01.00]unsaved draft", activity.graph.uiHost.editorSession.state.value?.text)
+        assertEquals("[00:01.00], unsaved draft", editorRow().contentDescription)
         button(latestDialog(), R.string.ui_cancel).performClick(); settle()
         assertNull(activity.graph.viewModel.interactions.read("editor"))
         assertTrue(LyricsStorage.readLocalLyricsItemText(activity, LyricsStorage.listAllLyrics(activity).single(), LyricsStorage.LocalLyricsEditTarget.PLAIN)!!.contains("original"))
     }
 
+    @Test fun rowActionsFillTheSameWidthForShortLongAndEmptyLyrics() {
+        openEditor("[00:01.00]x\n[00:02.00]A normal lyric line\n[00:03.00]A longer lyric that wraps across several display lines and keeps going\n[00:04.00]\n[00:05.00]♪ music ♪")
+        val list = descendants(latestDialog().window!!.decorView).filterIsInstance<RecyclerView>().single()
+        assertTrue(list.width > 0)
+        val expectedWidth = list.width - list.paddingLeft - list.paddingRight
+
+        for (index in 0..4) {
+            list.scrollToPosition(index)
+            settle()
+            val holder = requireNotNull(list.findViewHolderForAdapterPosition(index))
+            val row = descendants(holder.itemView).first { it.isClickable && !it.contentDescription.isNullOrEmpty() }
+            assertTrue(row.performClick())
+            settle()
+            val actionButtons = descendants(holder.itemView).filterIsInstance<TextView>()
+                .filter { it.text.toString() in listOf(
+                    activity.getString(R.string.ui_edit_line),
+                    activity.getString(R.string.ui_delete),
+                    activity.getString(R.string.ui_add_next_line)
+                ) }
+            assertEquals(3, actionButtons.size)
+            val actions = actionButtons.first().parent as LinearLayout
+            assertEquals(expectedWidth, holder.itemView.width)
+            assertEquals(expectedWidth - row.paddingLeft - row.paddingRight, actions.width)
+            assertTrue(actionButtons.last().width > actionButtons.first().width)
+            assertEquals(actionButtons[0].height, actionButtons[1].height)
+            assertEquals(actionButtons[1].height, actionButtons[2].height)
+        }
+    }
+
+    @Test fun deletingASelectedRowStaysInDraftUntilSaveAndCancelRestoresIt() {
+        val original = "[00:01.00]first\n[00:02.00]\n[00:03.00]♪ music ♪"
+        val afterDelete = "[00:01.00]first\n[00:03.00]♪ music ♪"
+        openEditor(original)
+        deleteSecondEditorRow()
+        assertEquals(afterDelete, activity.graph.uiHost.editorSession.state.value?.text)
+        assertEquals(original, storedLyrics())
+        assertEquals(2, editorList().adapter?.itemCount)
+        assertEquals("[00:03.00], ♪ music ♪", editorRow(1).contentDescription)
+        assertFalse(button(latestDialog(), R.string.ui_edit_line).isShown)
+
+        button(latestDialog(), R.string.ui_cancel).performClick()
+        settle()
+        assertEquals(original, storedLyrics())
+
+        openEditor(original)
+        deleteSecondEditorRow()
+        button(latestDialog(), R.string.ui_save_changes).performClick()
+        await { storedLyrics() == afterDelete }
+        assertEquals(afterDelete, storedLyrics())
+    }
+
+    @Test fun editingAddingAndDeletingRowsUseTheSameDraft() {
+        openEditor("[00:01.00]first\n[00:03.00]last")
+        editorRow(0).performClick()
+        settle()
+        button(latestDialog(), R.string.ui_edit_line).performClick()
+        await { descendants(latestDialog().window!!.decorView).filterIsInstance<EditText>().size == 2 }
+        descendants(latestDialog().window!!.decorView).filterIsInstance<EditText>()
+            .single { it.contentDescription == activity.getString(R.string.ui_lyrics) }.setText("edited")
+        button(latestDialog(), R.string.ui_confirm_line).performClick()
+        await { activity.graph.uiHost.editorSession.state.value?.text == "[00:01.00]edited\n[00:03.00]last" }
+        settle()
+
+        editorRow(0).performClick()
+        settle()
+        button(latestDialog(), R.string.ui_add_next_line).performClick()
+        await { descendants(latestDialog().window!!.decorView).filterIsInstance<EditText>().size == 2 }
+        descendants(latestDialog().window!!.decorView).filterIsInstance<EditText>()
+            .single { it.contentDescription == activity.getString(R.string.ui_lyrics_time_hint) }.setText("00:02.00")
+        descendants(latestDialog().window!!.decorView).filterIsInstance<EditText>()
+            .single { it.contentDescription == activity.getString(R.string.ui_lyrics) }.setText("middle")
+        button(latestDialog(), R.string.ui_confirm_line).performClick()
+        await { activity.graph.uiHost.editorSession.state.value?.text == "[00:01.00]edited\n[00:02.00]middle\n[00:03.00]last" }
+        settle()
+
+        deleteSecondEditorRow()
+        assertEquals("[00:01.00]edited\n[00:03.00]last", activity.graph.uiHost.editorSession.state.value?.text)
+        assertEquals(2, editorList().adapter?.itemCount)
+    }
+
     @Test fun editorRestoresFromSavedInstanceStateIntoNewViewModel() {
-        val editor = openEditor()
-        editor.setText("[00:01.00]persistent draft")
-        editor.setSelection(12)
+        openEditor()
+        editFirstLine("persistent draft")
+        val draftId = activity.graph.uiHost.editorSession.state.value!!.id
         val oldModel = activity.graph.viewModel
         val saved = Bundle()
         controller.pause().saveInstanceState(saved).stop().destroy()
         controller = Robolectric.buildActivity(MainActivity::class.java).create(saved).start().resume().visible()
         await { activity.graph.uiHost.editorSession.state.value?.text == "[00:01.00]persistent draft" }
+        await { editorRowOrNull()?.contentDescription == "[00:01.00], persistent draft" }
         settle()
         assertNotSame(oldModel, activity.graph.viewModel)
-        val restored = descendants(latestDialog().window!!.decorView).filterIsInstance<EditText>().single()
-        assertEquals("[00:01.00]persistent draft", restored.text.toString())
-        assertEquals(12, restored.selectionStart)
+        assertEquals(draftId, activity.graph.uiHost.editorSession.state.value?.id)
+        assertEquals("[00:01.00], persistent draft", editorRow().contentDescription)
     }
 
     @Test fun rgbExpansionSurvivesRecreation() {
@@ -188,14 +269,48 @@ class MainActivityInteractionRecreationTest {
         assertEquals(setOf("previous.selection"), DisplayScopeStore.selectedPackages(context))
     }
 
-    private fun openEditor(): EditText {
-        assertTrue(LyricsStorage.savePlainLyrics(context = context, title = "Song", artist = "Artist", duration = 180000L, album = "Album", plainLrc = "[00:01.00]original"))
+    private fun openEditor(plainLrc: String = "[00:01.00]original") {
+        assertTrue(LyricsStorage.savePlainLyrics(context = context, title = "Song", artist = "Artist", duration = 180000L, album = "Album", plainLrc = plainLrc))
         val host = activity.graph.uiHost
         host.localLyricsRow(host.savedLyricsState().lyrics.single()).performClick()
-        await { latestDialogOrNull()?.let { descendants(it.window!!.decorView).any { v -> v is EditText } } == true }
+        await { latestDialogOrNull() is BottomSheetDialog && editorRowOrNull() != null }
         settle()
-        return descendants(latestDialog().window!!.decorView).filterIsInstance<EditText>().single()
     }
+    private fun editFirstLine(lyric: String) {
+        assertTrue(editorRow().performClick()); settle()
+        val editLine = button(latestDialog(), R.string.ui_edit_line)
+        assertTrue(editLine.isShown)
+        editLine.performClick()
+        await { descendants(latestDialog().window!!.decorView).filterIsInstance<EditText>().size == 2 }
+        descendants(latestDialog().window!!.decorView).filterIsInstance<EditText>()
+            .single { it.contentDescription == activity.getString(R.string.ui_lyrics) }
+            .setText(lyric)
+        button(latestDialog(), R.string.ui_confirm_line).performClick()
+        await { activity.graph.uiHost.editorSession.state.value?.text == "[00:01.00]$lyric" }
+        settle()
+    }
+    private fun editorRowOrNull(index: Int = 0): View? = latestDialogOrNull()?.window?.decorView
+        ?.let { descendants(it).filterIsInstance<RecyclerView>().singleOrNull() }
+        ?.findViewHolderForAdapterPosition(index)?.itemView
+        ?.let { itemView ->
+            descendants(itemView).firstOrNull { row ->
+                row !== itemView && row.isClickable && !row.contentDescription.isNullOrEmpty()
+            }
+        }
+    private fun editorRow(index: Int = 0): View = requireNotNull(editorRowOrNull(index))
+    private fun editorList(): RecyclerView = descendants(latestDialog().window!!.decorView)
+        .filterIsInstance<RecyclerView>().single()
+    private fun deleteSecondEditorRow() {
+        editorRow(1).performClick()
+        settle()
+        val holder = requireNotNull(editorList().findViewHolderForAdapterPosition(1))
+        descendants(holder.itemView).filterIsInstance<TextView>()
+            .single { it.text.toString() == activity.getString(R.string.ui_delete) }.performClick()
+        settle()
+    }
+    private fun storedLyrics(): String? = LyricsStorage.readLocalLyricsItemText(
+        activity, LyricsStorage.listAllLyrics(activity).single(), LyricsStorage.LocalLyricsEditTarget.PLAIN
+    )
     private fun floatingPage() {
         activity.graph.viewModel.selectPage(Page.FLOATING)
         activity.graph.uiInvalidator.rebuildCurrentPage(animateContent = false, animateTabs = false)

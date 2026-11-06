@@ -21,6 +21,7 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import com.andsi.airlyrics.ui.layout.WindowLayoutSpec
 import com.andsi.airlyrics.ui.components.AdaptiveGridLayout
+import com.andsi.airlyrics.ui.components.AirTonalButtonTone
 import com.andsi.airlyrics.R
 import com.andsi.airlyrics.design.tokens.AirUiTokens
 import com.andsi.airlyrics.lyrics.importer.wordByWordLyricsFormatErrorMessage
@@ -30,14 +31,15 @@ import com.andsi.airlyrics.ui.components.airIconView
 import com.andsi.airlyrics.ui.components.enableSoftPressFeedback
 import com.andsi.airlyrics.ui.components.showAirDialog
 import com.andsi.airlyrics.ui.components.showAirInfoDialog
+import com.andsi.airlyrics.ui.components.styleAirTonalButton
 import com.andsi.airlyrics.ui.state.confirmOperation
 import com.andsi.airlyrics.ui.state.restoreOperationConfirmation
 import com.andsi.airlyrics.ui.model.ConfirmationAction
 import com.andsi.airlyrics.ui.model.LocalLyricsUiItem
 import com.andsi.airlyrics.ui.model.LocalLyricsUiChange
-import com.andsi.airlyrics.ui.theme.colorAccent
+import com.andsi.airlyrics.ui.navigation.Page
+import com.andsi.airlyrics.ui.navigation.SettingsSubPage
 import com.andsi.airlyrics.ui.theme.colorDanger
-import com.andsi.airlyrics.ui.theme.colorOnAccent
 import com.andsi.airlyrics.ui.theme.colorStroke
 import com.andsi.airlyrics.ui.theme.colorSurfaceLight
 import com.andsi.airlyrics.ui.theme.colorTextMuted
@@ -90,6 +92,10 @@ internal fun MainActivityUiHost.observeEditorSession() {
                 if (session == null) {
                     binding?.dialog?.dismiss()
                     binding = null
+                    if (editorChangeCallback != null && savedLyricsDeletionPending != null) {
+                        savedLyricsDeletionPending = null
+                        lyricsSettingsContentRefresh?.invoke()
+                    }
                     return@collect
                 }
                 if (session.finished != null) {
@@ -97,9 +103,13 @@ internal fun MainActivityUiHost.observeEditorSession() {
                     binding = null
                     editorSession.acknowledgeCompletion()
                     if (session.finished == LocalLyricsUiChange.SAVED) showMessage(R.string.ui_saved)
+                    val keepSavedList = session.finished == LocalLyricsUiChange.DELETED &&
+                        editorChangeCallback != null && currentPage == Page.SETTINGS &&
+                        settingsSubPage == SettingsSubPage.SAVED_LYRICS && savedLyricsDeletionRefresh != null
+                    savedLyricsDeletionPending = null
                     editorChangeCallback?.invoke(session.finished)
                     editorChangeCallback = null
-                    rebuildCurrentPage(animateContent = false, animateTabs = false)
+                    if (!keepSavedList) rebuildCurrentPage(animateContent = false, animateTabs = false)
                     return@collect
                 }
                 if (session.notice == EditorNotice.READ_FAILED && interactions.read("editor") == null) {
@@ -109,7 +119,11 @@ internal fun MainActivityUiHost.observeEditorSession() {
                 }
                 if (binding?.id != session.id || binding?.dialog?.isShowing != true) {
                     binding?.dialog?.dismiss()
-                    binding = showLocalLyricsEditorDialog(session)
+                    binding = if (session.target == LyricsStorage.LocalLyricsEditTarget.PLAIN) {
+                        showLocalLyricsEditorSheet(session)
+                    } else {
+                        showLocalLyricsEditorDialog(session)
+                    }
                 }
                 binding?.setBusy?.invoke(session.busy)
                 restoreOperationConfirmation()
@@ -121,7 +135,14 @@ internal fun MainActivityUiHost.observeEditorSession() {
                         } else showLyricsFormatErrorDialog(session.invalidLines)
                         EditorNotice.VALID -> showAirDialog(title = getString(R.string.ui_format_looks_good))
                         EditorNotice.READ_FAILED -> showMessage(R.string.ui_read_failed)
-                        EditorNotice.DELETE_FAILED, EditorNotice.SAVE_FAILED -> showAirDialog(title = getString(R.string.ui_save_failed))
+                        EditorNotice.DELETE_FAILED -> {
+                            if (savedLyricsDeletionPending != null) {
+                                savedLyricsDeletionPending = null
+                                lyricsSettingsContentRefresh?.invoke()
+                            }
+                            showAirDialog(title = getString(R.string.ui_save_failed))
+                        }
+                        EditorNotice.SAVE_FAILED -> showAirDialog(title = getString(R.string.ui_save_failed))
                     }
                 }
             }
@@ -129,7 +150,7 @@ internal fun MainActivityUiHost.observeEditorSession() {
     }
 }
 
-private data class EditorDialogBinding(val id: String, val dialog: Dialog, val setBusy: (Boolean) -> Unit)
+internal data class EditorDialogBinding(val id: String, val dialog: Dialog, val setBusy: (Boolean) -> Unit)
 
 private fun MainActivityUiHost.showLocalLyricsEditorDialog(session: EditorSession): EditorDialogBinding {
     val item = session.item
@@ -224,17 +245,30 @@ private fun MainActivityUiHost.showLocalLyricsEditorDialog(session: EditorSessio
             }
             addView(LinearLayout(this@showLocalLyricsEditorDialog).apply {
                 orientation = LinearLayout.VERTICAL
-                val check = localLyricsDialogButton(getString(R.string.ui_check_format), LocalLyricsDialogActionStyle.ACCENT_TEXT) {
+                val check = localLyricsDialogButton(
+                    getString(R.string.ui_check_format),
+                    LocalLyricsDialogActionStyle.DEFAULT,
+                    horizontalPaddingDp = AirUiTokens.Space.Sm
+                ) {
                     capture(); editorSession.check()
                 }
                 buttons += check
                 addView(check)
                 addView(AdaptiveGridLayout(this@showLocalLyricsEditorDialog, 2,
                     dp(AirUiTokens.Space.Lg), dp(AirUiTokens.Space.Lg), fillCells = false).apply {
-                    val cancel = localLyricsDialogButton(getString(R.string.ui_cancel), LocalLyricsDialogActionStyle.TEXT) {
+                    val cancel = localLyricsDialogButton(
+                        getString(R.string.ui_cancel),
+                        LocalLyricsDialogActionStyle.DEFAULT,
+                        horizontalPaddingDp = AirUiTokens.Space.Xl
+                    ) {
                         editorSession.cancel(); dialog.dismiss()
                     }
-                    val save = localLyricsDialogButton(getString(R.string.ui_save_changes), LocalLyricsDialogActionStyle.PRIMARY, AirUiTokens.Space.Lg) {
+                    val save = localLyricsDialogButton(
+                        getString(R.string.ui_save_changes),
+                        LocalLyricsDialogActionStyle.SELECTED,
+                        marginStartDp = AirUiTokens.Space.Lg,
+                        horizontalPaddingDp = AirUiTokens.Space.Xl + AirUiTokens.Space.Lg
+                    ) {
                         capture(); editorSession.save()
                     }
                     buttons += cancel; buttons += save
@@ -267,15 +301,15 @@ private fun MainActivityUiHost.showWordByWordLyricsFormatErrorDialog(invalidLine
 }
 
 private enum class LocalLyricsDialogActionStyle {
-    ACCENT_TEXT,
-    TEXT,
-    PRIMARY
+    DEFAULT,
+    SELECTED
 }
 
 private fun MainActivityUiHost.localLyricsDialogButton(
     text: String,
     style: LocalLyricsDialogActionStyle,
     marginStartDp: Int = 0,
+    horizontalPaddingDp: Int = AirUiTokens.Space.Xl + AirUiTokens.Space.Lg,
     onClick: () -> Unit
 ): TextView {
     return TextView(this).apply {
@@ -283,22 +317,15 @@ private fun MainActivityUiHost.localLyricsDialogButton(
         textSize = AirUiTokens.TextSize.Button
         typeface = Typeface.DEFAULT_BOLD
         gravity = Gravity.CENTER
-        setTextColor(
-            when (style) {
-                LocalLyricsDialogActionStyle.ACCENT_TEXT -> colorAccent
-                LocalLyricsDialogActionStyle.TEXT -> colorTextStrong
-                LocalLyricsDialogActionStyle.PRIMARY -> colorOnAccent
-            }
-        )
-        val horizontalPadding = when (style) {
-            LocalLyricsDialogActionStyle.ACCENT_TEXT -> AirUiTokens.Space.Sm
-            LocalLyricsDialogActionStyle.TEXT -> AirUiTokens.Space.Xl
-            LocalLyricsDialogActionStyle.PRIMARY -> AirUiTokens.Space.Xl + AirUiTokens.Space.Lg
+        val tone = if (style == LocalLyricsDialogActionStyle.SELECTED) {
+            AirTonalButtonTone.SELECTED
+        } else {
+            AirTonalButtonTone.DEFAULT
         }
         setPadding(
-            dp(horizontalPadding),
+            dp(horizontalPaddingDp),
             dp(AirUiTokens.Space.Xxl),
-            dp(horizontalPadding),
+            dp(horizontalPaddingDp),
             dp(AirUiTokens.Space.Xxl)
         )
         minHeight = dp(AirUiTokens.Layout.IconTouchSize)
@@ -308,14 +335,7 @@ private fun MainActivityUiHost.localLyricsDialogButton(
         ).apply {
             setMargins(dp(marginStartDp), 0, 0, 0)
         }
-        background = if (style == LocalLyricsDialogActionStyle.PRIMARY) {
-            GradientDrawable().apply {
-                cornerRadius = dp(AirUiTokens.Radius.Pill).toFloat()
-                setColor(colorAccent)
-            }
-        } else {
-            null
-        }
+        styleAirTonalButton(this, tone)
         enableSoftPressFeedback(AirUiTokens.Motion.StrongPressScale)
         setOnClickListener { onClick() }
     }
