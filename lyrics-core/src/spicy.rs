@@ -1,7 +1,10 @@
 //! Spotify identity resolution and Spicy developer API. Never log credentials or response bodies.
 use crate::matching::{build_search_keywords, score_candidate, MatchMetadata};
-use openssl::{hash::MessageDigest, pkey::PKey, sign::Signer};
+use hmac::{Hmac, Mac};
+use sha1::Sha1;
 use regex::Regex;
+
+type HmacSha1 = Hmac<Sha1>;
 use reqwest::{Client, Response};
 use serde_json::{json, Value};
 use std::{
@@ -31,11 +34,16 @@ fn err(kind: &str) -> String {
     kind.to_owned()
 }
 
+pub(crate) struct LookupRequest<'a> {
+    pub(crate) title: &'a str,
+    pub(crate) artist: &'a str,
+    pub(crate) album: &'a str,
+    pub(crate) duration_ms: u64,
+    pub(crate) spotify_id: Option<&'a str>,
+}
+
 pub(crate) fn fetch(
-    title: &str,
-    artist: &str,
-    album: &str,
-    duration: u64,
+    request: LookupRequest<'_>,
     key: &str,
     lookup: i64,
     international: bool,
@@ -54,7 +62,7 @@ pub(crate) fn fetch(
                 async {
                     tokio::time::timeout(
                         Duration::from_secs(25),
-                        resolve(title, artist, album, duration, key, international),
+                        resolve(request, key, international),
                     )
                     .await
                     .map_err(|_| err("NetworkError"))?
@@ -97,6 +105,19 @@ async fn json_response(r: Result<Response, reqwest::Error>) -> Result<Value, Str
     let text = bounded_text(response, 2_000_000).await?;
     serde_json::from_str(&text).map_err(|_| err("ParseError"))
 }
+async fn manual_lyrics_response(r: Result<Response, reqwest::Error>) -> Result<Value, String> {
+    let response = r.map_err(|_| err("NetworkError"))?;
+    if response.status().as_u16() != 404 {
+        return json_response(Ok(response)).await;
+    }
+    // A 404 can mean lyrics_not_found or not_found; the body distinguishes them.
+    let text = bounded_text(response, 2_000_000).await?;
+    let body: Value = serde_json::from_str(&text).map_err(|_| err("ParseError"))?;
+    if body["Status"].as_u64() != Some(404) {
+        return Err(err("ParseError"));
+    }
+    Ok(body)
+}
 async fn bounded_text(mut response: Response, max: usize) -> Result<String, String> {
     let mut bytes = Vec::new();
     while let Some(chunk) = response.chunk().await.map_err(|_| err("NetworkError"))? {
@@ -113,12 +134,9 @@ fn totp(secret: &str, seconds: u64) -> Result<String, String> {
         .enumerate()
         .map(|(i, c)| (c ^ ((i % 33 + 9) as u16)).to_string())
         .collect();
-    let pkey = PKey::hmac(key.as_bytes()).map_err(|_| err("NativeError"))?;
-    let mut signer = Signer::new(MessageDigest::sha1(), &pkey).map_err(|_| err("NativeError"))?;
-    signer
-        .update(&(seconds / 30).to_be_bytes())
-        .map_err(|_| err("NativeError"))?;
-    let digest = signer.sign_to_vec().map_err(|_| err("NativeError"))?;
+    let mut mac = HmacSha1::new_from_slice(key.as_bytes()).map_err(|_| err("NativeError"))?;
+    mac.update(&(seconds / 30).to_be_bytes());
+    let digest = mac.finalize().into_bytes();
     let offset = (digest[digest.len() - 1] & 15) as usize;
     let code = u32::from_be_bytes(
         digest[offset..offset + 4]
@@ -330,13 +348,17 @@ fn timed_response(response: &Value) -> bool {
 }
 
 async fn resolve(
-    title: &str,
-    artist: &str,
-    album: &str,
-    duration: u64,
+    request: LookupRequest<'_>,
     key: &str,
     international: bool,
 ) -> Result<Value, String> {
+    let LookupRequest {
+        title,
+        artist,
+        album,
+        duration_ms: duration,
+        spotify_id,
+    } = request;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(24);
     if *COOLDOWN
         .get_or_init(|| Mutex::new(0))
@@ -353,6 +375,15 @@ async fn resolve(
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|_| err("NativeError"))?;
+    if let Some(id) = spotify_id {
+        let response = fetch_lyrics_by_id(&client, id, key).await?;
+        if manual_unavailable_reason(&response)?.is_some() {
+            return Ok(json!({"ok":false,"error_type":"NotFound","stage":"lyrics_fetch"}));
+        }
+        return Ok(json!({"ok":true,
+            "track":{"id":id,"title":title,"artist":artist,"album":album,"duration_ms":duration},
+            "response":response,"lookup":{"candidates":1,"attempted":1}}));
+    }
     let cache_key = json!([title, artist, album, duration, international]).to_string();
     let cached = TRACKS
         .get_or_init(|| Mutex::new(HashMap::new()))
@@ -398,16 +429,7 @@ async fn resolve(
     }
     fetch_tracks(&tracks, deadline, |id| {
         let client = &client;
-        async move {
-            json_response(
-                client
-                    .get(format!("https://api.spicylyrics.org/v1/lyrics/{id}"))
-                    .bearer_auth(key)
-                    .send()
-                    .await,
-            )
-            .await
-        }
+        async move { fetch_lyrics_by_id(client, &id, key).await }
     })
     .await
 }
@@ -450,6 +472,35 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn exact_id_rejects_wrong_or_missing_response_identity() {
+        let id = "5l94Up12BJSjhH7Mhr2ji4";
+        assert!(validate_track_response(id, &json!({"Status":200,"Body":{"id":id}})).is_ok());
+        for body in [json!({"id":"other"}), json!({})] {
+            assert_eq!(
+                validate_track_response(id, &json!({"Status":200,"Body":body})).unwrap_err(),
+                "ParseError"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn exact_id_path_rejects_invalid_id_before_any_discovery() {
+        let result = resolve(
+            LookupRequest {
+                title: "Song",
+                artist: "Artist",
+                album: "",
+                duration_ms: 0,
+                spotify_id: Some("invalid"),
+            },
+            "sl_pk_test",
+            false,
+        )
+        .await;
+        assert_eq!(result.unwrap_err(), "ParseError");
+    }
+
     #[test]
     fn totp_decimal_key_vector() {
         // Independent HMAC/TOTP vector for this player's decimal key transform.
@@ -634,5 +685,222 @@ mod tests {
             assert!(candidate(&related, query).unwrap().0 < exact);
         }
         assert!(candidate(&track("Unrelated", "Alan Walker", 212626), query).is_none());
+    }
+}
+
+fn validate_track_response(id: &str, response: &Value) -> Result<(), String> {
+    if response["Status"].as_u64() == Some(200) && response["Body"]["id"].as_str() != Some(id) {
+        return Err(err("ParseError"));
+    }
+    Ok(())
+}
+
+/// Shared by automatic exact-ID lookups and manual previews; never performs discovery.
+async fn fetch_lyrics_by_id(client: &Client, id: &str, key: &str) -> Result<Value, String> {
+    if id.len() != 22 || !id.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        return Err(err("ParseError"));
+    }
+    let response = manual_lyrics_response(
+        client
+            .get(format!("https://api.spicylyrics.org/v1/lyrics/{id}"))
+            .bearer_auth(key)
+            .send()
+            .await,
+    )
+    .await?;
+    validate_track_response(id, &response)?;
+    Ok(response)
+}
+
+pub(crate) async fn manual(request: &crate::manual::Request, key: &str) -> Result<Value, String> {
+    if !key.starts_with("sl_pk_") {
+        return Err(err("NeedCredential"));
+    }
+    if *COOLDOWN
+        .get_or_init(|| Mutex::new(0))
+        .lock()
+        .map_err(|_| err("NativeError"))?
+        > now()
+    {
+        return Err(err("RateLimited"));
+    }
+    let client = Client::builder()
+        .user_agent(UA)
+        .timeout(Duration::from_secs(10))
+        .connect_timeout(Duration::from_secs(5))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|_| err("NativeError"))?;
+    let t = &request.track;
+    if request.operation == "search" {
+        let mut access = token(&client).await?;
+        let term = crate::manual::search_term(t);
+        let data = search(&client, &mut access, &term).await?;
+        let items = data["data"]["searchV2"]["tracksV2"]["items"]
+            .as_array()
+            .ok_or_else(|| err("ParseError"))?;
+        let tracks = items
+            .iter()
+            .filter_map(|item| {
+                let v = &item["item"]["data"];
+                let id = v["uri"].as_str()?.strip_prefix("spotify:track:")?;
+                if id.len() != 22 || !id.bytes().all(|b| b.is_ascii_alphanumeric()) {
+                    return None;
+                }
+                Some(crate::manual::Track {
+                    id: id.into(),
+                    title: v["name"].as_str()?.into(),
+                    artist: v["artists"]["items"]
+                        .as_array()?
+                        .iter()
+                        .filter_map(|a| a["profile"]["name"].as_str())
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                    album: v["albumOfTrack"]["name"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .into(),
+                    duration_ms: v["duration"]["totalMilliseconds"]
+                        .as_u64()
+                        .unwrap_or_default(),
+                    score: 0.0,
+                })
+            })
+            .collect();
+        Ok(json!({"ok":true,"candidates":crate::manual::ranked(tracks,t)}))
+    } else {
+        let response = fetch_lyrics_by_id(&client, &t.id, key).await?;
+        if let Some(reason) = manual_unavailable_reason(&response)? {
+            return Ok(crate::manual::unavailable(reason));
+        }
+        Ok(json!({"ok":true,"track":t,"response":response}))
+    }
+}
+
+fn manual_unavailable_reason(
+    response: &Value,
+) -> Result<Option<crate::manual::UnavailableReason>, String> {
+    use crate::manual::UnavailableReason;
+    match response["Status"].as_u64() {
+        Some(200) => {}
+        Some(404) => {
+            if response["Type"].as_str().is_none() || response["Body"]["message"].as_str().is_none()
+            {
+                return Err(err("ParseError"));
+            }
+            return match response["Body"]["error"].as_str() {
+                Some("lyrics_not_found") => Ok(Some(UnavailableReason::SourceEmpty)),
+                Some("not_found") => Ok(Some(UnavailableReason::Unknown)),
+                _ => Err(err("ParseError")),
+            };
+        }
+        Some(401) => return Err(err("NeedCredential")),
+        Some(403) => return Err(err("RestrictedLyrics")),
+        Some(429) => return Err(err("RateLimited")),
+        Some(_) => return Err(err("HttpError")),
+        None => return Err(err("ParseError")),
+    }
+    let kind = response["Body"]["Type"]
+        .as_str()
+        .ok_or_else(|| err("ParseError"))?;
+    if !matches!(kind, "Line" | "Syllable") {
+        return Ok(Some(UnavailableReason::UnsupportedFormat));
+    }
+    let content = response["Body"]["Content"]
+        .as_array()
+        .ok_or_else(|| err("ParseError"))?;
+    if content.is_empty() {
+        return Ok(Some(UnavailableReason::SourceEmpty));
+    }
+    for line in content {
+        if !line.is_object() || !line["Type"].is_string() {
+            return Err(err("ParseError"));
+        }
+    }
+    if content.iter().all(|line| line["Type"] == "Instrumental") {
+        return Ok(Some(UnavailableReason::SourceEmpty));
+    }
+    if !content.iter().any(|line| line["Type"] == "Vocal") {
+        return Ok(Some(UnavailableReason::NoUsableLines));
+    }
+    Ok(None)
+}
+
+#[cfg(test)]
+mod manual_tests {
+    use super::*;
+    use crate::manual::UnavailableReason;
+    #[tokio::test]
+    async fn pikasonic_blossom_missing_sync_is_a_selectable_empty_result() {
+        // Captured from Spicy for Spotify track 2OgQsOSI0UJKhAktzQ95MP on 2026-11-02.
+        let body = include_str!("../testdata/spicy-blossom-lyrics-not-found.json");
+        let response = Box::leak(format!(
+            "HTTP/1.1 404 Not Found\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{body}"
+        ).into_boxed_str());
+        let server = crate::test_http::Server::new(vec![response]);
+        let client = crate::test_http::client();
+        let actual = manual_lyrics_response(client.get(&server.url).send().await)
+            .await
+            .unwrap();
+        assert_eq!(
+            manual_unavailable_reason(&actual).unwrap(),
+            Some(UnavailableReason::SourceEmpty)
+        );
+        server.finish();
+    }
+    #[test]
+    fn manual_content_reasons_do_not_swallow_errors() {
+        for (response, expected) in [
+            (
+                json!({"Status":404,"Type":"object","Body":{"error":"lyrics_not_found","message":"No lyrics are available for that track."}}),
+                Some(UnavailableReason::SourceEmpty),
+            ),
+            (
+                json!({"Status":404,"Type":"object","Body":{"error":"not_found","message":"Track not found."}}),
+                Some(UnavailableReason::Unknown),
+            ),
+            (
+                json!({"Status":200,"Body":{"Type":"Static"}}),
+                Some(UnavailableReason::UnsupportedFormat),
+            ),
+            (
+                json!({"Status":200,"Body":{"Type":"Line","Content":[]}}),
+                Some(UnavailableReason::SourceEmpty),
+            ),
+            (
+                json!({"Status":200,"Body":{"Type":"Line","Content":[{"Type":"Instrumental"}]}}),
+                Some(UnavailableReason::SourceEmpty),
+            ),
+            (
+                json!({"Status":200,"Body":{"Type":"Line","Content":[{"Type":"Vocal"}]}}),
+                None,
+            ),
+        ] {
+            assert_eq!(manual_unavailable_reason(&response).unwrap(), expected);
+        }
+        for (status, error) in [
+            (401, "NeedCredential"),
+            (403, "RestrictedLyrics"),
+            (429, "RateLimited"),
+            (500, "HttpError"),
+        ] {
+            assert_eq!(
+                manual_unavailable_reason(&json!({"Status":status})).unwrap_err(),
+                error
+            );
+        }
+        for response in [
+            json!({}),
+            json!({"Status":404}),
+            json!({"Status":404,"Body":{"error":"lyrics_not_found"}}),
+            json!({"Status":200,"Body":{}}),
+            json!({"Status":200,"Body":{"Type":"Line","Content":{}}}),
+            json!({"Status":200,"Body":{"Type":"Line","Content":[{}]}}),
+        ] {
+            assert_eq!(
+                manual_unavailable_reason(&response).unwrap_err(),
+                "ParseError"
+            );
+        }
     }
 }

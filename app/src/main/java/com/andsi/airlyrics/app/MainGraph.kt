@@ -11,7 +11,6 @@ import android.content.Intent
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS
-import android.view.animation.OvershootInterpolator
 import androidx.activity.OnBackPressedCallback
 import androidx.lifecycle.LifecycleDestroyedException
 import androidx.lifecycle.lifecycleScope
@@ -33,7 +32,6 @@ import com.andsi.airlyrics.app.viewmodel.MainUiEffect
 import com.andsi.airlyrics.app.viewmodel.MainViewModel
 import com.andsi.airlyrics.app.workflow.MainLyricsWorkflow
 import com.andsi.airlyrics.app.workflow.MainDisplayScopeWorkflow
-import com.andsi.airlyrics.design.tokens.AirUiTokens
 import com.andsi.airlyrics.feedback.AirFeedback
 import com.andsi.airlyrics.feedback.ToastAirFeedback
 import com.andsi.airlyrics.floating.FloatingWindowRuntimeState
@@ -52,6 +50,7 @@ import com.andsi.airlyrics.ui.feedback.SnackbarAirFeedback
 import com.andsi.airlyrics.ui.model.MainUiActions
 import com.andsi.airlyrics.ui.model.RefreshState
 import com.andsi.airlyrics.ui.navigation.Page
+import com.andsi.airlyrics.ui.navigation.SettingsNavigation
 import com.andsi.airlyrics.ui.navigation.SettingsSubPage
 import com.andsi.airlyrics.ui.refresh.PageRebuildReason
 import com.andsi.airlyrics.ui.theme.AirLyricsTheme
@@ -71,12 +70,15 @@ internal class MainGraph(
 
     private data class UiRefreshPlan(
         val rebuildReason: PageRebuildReason? = null,
+        val settingsNavigation: SettingsNavigation? = null,
         val refreshTabs: Boolean = false,
         val refreshFloatingChrome: Boolean = false,
         val refreshFloatingControls: Boolean = false,
         val refreshFloatingDisplayScope: Boolean = false,
         val refreshLyricsContent: Boolean = false
     )
+
+    private var pendingQuickFloatingTarget: Boolean? = null
 
     val state: MainScreenState
         get() = viewModel.uiState.value
@@ -213,6 +215,7 @@ internal class MainGraph(
         if (!uiStarted) return
 
         uiStarted = false
+        mainHandRenderer.finishPageTransition()
         stateObserverJob?.cancel()
         stateObserverJob = null
         effectObserverJob?.cancel()
@@ -312,8 +315,10 @@ internal class MainGraph(
     }
 
     fun toggleFloatingFromNav() {
-        playFloatingNavToggleFeedback()
-        handleFloatingVisibilityOutcome(floatingController.toggleLyrics())
+        pendingQuickFloatingTarget = !state.quickFloatingDesiredVisible
+        val outcome = floatingController.toggleLyrics()
+        if (outcome != FloatingVisibilityOutcome.SUCCESS) pendingQuickFloatingTarget = null
+        handleFloatingVisibilityOutcome(outcome)
     }
 
     fun showFloatingLyrics() {
@@ -426,7 +431,12 @@ internal class MainGraph(
             return UiRefreshPlan(rebuildReason = PageRebuildReason.PAGE_NAVIGATION)
         }
         if (previous.settingsSubPage != latest.settingsSubPage) {
-            return UiRefreshPlan(rebuildReason = PageRebuildReason.SETTINGS_NAVIGATION)
+            return UiRefreshPlan(
+                rebuildReason = PageRebuildReason.SETTINGS_NAVIGATION,
+                settingsNavigation = if (latest.currentPage == Page.SETTINGS) {
+                    SettingsNavigation.between(previous.settingsSubPage, latest.settingsSubPage)
+                } else null
+            )
         }
 
         val overlayPermissionChanged =
@@ -476,7 +486,11 @@ internal class MainGraph(
             else -> null
         }
         if (rebuildReason != null) {
-            return UiRefreshPlan(rebuildReason = rebuildReason)
+            return UiRefreshPlan(
+                rebuildReason = rebuildReason,
+                refreshTabs = rebuildReason == PageRebuildReason.MEDIA_CONTENT_CHANGED &&
+                    (overlayPermissionChanged || floatingVisibilityChanged || floatingDesiredVisibilityChanged)
+            )
         }
 
         val lyricsPageMounted = latest.currentPage == Page.SETTINGS &&
@@ -508,7 +522,16 @@ internal class MainGraph(
                         lyricsWorkflow::showOverwriteConfirmation
                     )
                 }
-                applyRefreshPlan(buildRefreshPlan(previous, latest))
+                val animateQuickStatus = previous.currentPage == Page.FLOATING &&
+                    latest.currentPage == Page.FLOATING &&
+                    previous.foreground.floating.desiredVisible != latest.foreground.floating.desiredVisible &&
+                    latest.foreground.floating.desiredVisible == pendingQuickFloatingTarget &&
+                    latest.foreground.permissions.overlayGranted
+                if (previous.foreground.floating.desiredVisible != latest.foreground.floating.desiredVisible ||
+                    latest.currentPage != Page.FLOATING) {
+                    pendingQuickFloatingTarget = null
+                }
+                applyRefreshPlan(buildRefreshPlan(previous, latest), animateQuickStatus)
             }
         }
     }
@@ -568,17 +591,25 @@ internal class MainGraph(
         }
     }
 
-    private fun applyRefreshPlan(plan: UiRefreshPlan) {
+    private fun applyRefreshPlan(plan: UiRefreshPlan, animateQuickStatus: Boolean) {
+        if (plan.rebuildReason == PageRebuildReason.MEDIA_CONTENT_CHANGED) {
+            uiInvalidator.refreshMediaContent()
+            if (plan.refreshTabs) uiInvalidator.refreshTabs(animate = false)
+            return
+        }
         if (plan.rebuildReason != null) {
+            val pageNavigation = plan.rebuildReason == PageRebuildReason.PAGE_NAVIGATION
             uiInvalidator.rebuildCurrentPage(
-                animateContent = false,
-                animateTabs = false
+                animateContent = pageNavigation,
+                animateTabs = pageNavigation,
+                reason = plan.rebuildReason,
+                settingsNavigation = plan.settingsNavigation
             )
             return
         }
 
         if (plan.refreshFloatingChrome) {
-            uiInvalidator.refreshFloatingChrome()
+            uiInvalidator.refreshFloatingChrome(animateQuickStatus)
         } else if (plan.refreshTabs) {
             uiInvalidator.refreshTabs(animate = false)
         }
@@ -624,23 +655,6 @@ internal class MainGraph(
                 isEnabled = true
             }
         })
-    }
-
-    private fun playFloatingNavToggleFeedback() {
-        val selectedTab = uiHost.tabViews[Page.FLOATING]
-        selectedTab?.animate()
-            ?.scaleX(AirUiTokens.Layout.TabTextSwapScale)
-            ?.scaleY(AirUiTokens.Layout.TabTextSwapScale)
-            ?.setDuration(AirUiTokens.Layout.NavTapDownMs)
-            ?.withEndAction {
-                selectedTab.animate()
-                    .scaleX(AirUiTokens.Layout.TabQuickScale)
-                    .scaleY(AirUiTokens.Layout.TabQuickScale)
-                    .setDuration(AirUiTokens.Layout.NavTapUpMs)
-                    .setInterpolator(OvershootInterpolator(AirUiTokens.Layout.NavTapOvershoot))
-                    .start()
-            }
-            ?.start()
     }
 
 }

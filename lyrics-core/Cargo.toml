@@ -1,6 +1,6 @@
 [package]
 name = "airlyrics_lyrics"
-version = "1.2.7"
+version = "1.2.8"
 edition = "2021"
 rust-version = "1.88.0"
 
@@ -14,10 +14,14 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "net"] }
 regex = "1"
-openssl = { version = "0.10", features = ["vendored"] }
-musixmatch-inofficial = "0.4.0"
-reqwest = { version = "0.12", features = ["json"] }
+hmac = "0.12"
+sha1 = "0.10"
+musixmatch-inofficial = { version = "0.4.0", default-features = false, features = ["rustls-tls-native-roots"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 unicode-normalization = "0.1"
+
+[patch.crates-io]
+ncmapi2 = { path = "vendor/ncmapi2" }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["test-util"] }

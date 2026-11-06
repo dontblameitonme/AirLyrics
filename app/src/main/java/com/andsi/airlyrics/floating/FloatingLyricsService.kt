@@ -52,8 +52,10 @@ open class FloatingLyricsService : Service() {
     internal val renderer = FloatingLyricsRenderer(
         textViewProvider = { lyricsView },
         contentModeProvider = { LyricsSettingsStore.getContentDisplayMode(this) },
+        scriptPreferenceProvider = { LyricsSettingsStore.getScriptPreference(this) },
         lineModeProvider = { LyricsSettingsStore.getLineDisplayMode(this) },
         switchAnimationModeProvider = { LyricsSettingsStore.getSwitchAnimationMode(this) },
+        wordByWordAnimationModeProvider = { LyricsSettingsStore.getWordByWordAnimationMode(this) },
         wordByWordLyricsEnabledProvider = { LyricsSettingsStore.isWordByWordLyricsEnabled(this) },
         wordByWordHighlightColorProvider = {
             val style = FloatingLyricsStyleStore.getStyle(this)
@@ -85,6 +87,7 @@ open class FloatingLyricsService : Service() {
             artist = media.artist,
             album = media.album,
             durationMs = media.durationMs,
+            spotifyTrackId = media.spotifyTrackId,
             cancellationToken = cancellationToken,
             onInterimResult = { interim ->
                 syncHandler.post {
@@ -99,6 +102,7 @@ open class FloatingLyricsService : Service() {
     private var manualSearchObservation: AutoCloseable? = null
     internal var currentMedia: CurrentMediaInfo = CurrentMediaInfo.Empty
     internal var lastPlaybackLyricsKey: PlaybackLyricsKey? = null
+    internal var lastLookupSpotifyTrackId: String? = null
     internal var automaticOnlineLookupSuppressedSong: SongIdentity? = null
     internal var activeLyricsLookupRequestKey: LyricsLookupRequestKey? = null
     internal var selectedSourcePackage: String? = null

@@ -14,10 +14,10 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import androidx.appcompat.widget.SwitchCompat
+import com.andsi.airlyrics.core.model.ButtonStyle
 import com.andsi.airlyrics.ui.model.MainUiHost
 import com.andsi.airlyrics.ui.theme.colorAccent
 import com.andsi.airlyrics.ui.theme.colorCard
-import com.andsi.airlyrics.ui.theme.colorDanger
 import com.andsi.airlyrics.ui.theme.colorOnAccent
 import com.andsi.airlyrics.ui.theme.colorStroke
 import com.andsi.airlyrics.ui.theme.colorSurfaceLight
@@ -57,7 +57,7 @@ internal fun scroll(activity: MainUiHost, child: View, animateChildren: Boolean 
     }
 }
 
-internal fun sectionTitle(activity: MainUiHost, title: String, subtitle: String): View  = with(activity) sectionTitle@ {
+internal fun sectionTitle(activity: MainUiHost, title: String): View = with(activity) sectionTitle@ {
     return LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
         setPadding(0, 0, 0, dp(AirUiTokens.Space.Xl))
@@ -66,12 +66,6 @@ internal fun sectionTitle(activity: MainUiHost, title: String, subtitle: String)
             textSize = AirUiTokens.TextSize.PageTitle
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(colorTextStrong)
-        })
-        addView(TextView(activity).apply {
-            text = subtitle
-            textSize = AirUiTokens.TextSize.Body
-            setTextColor(colorTextMuted)
-            setPadding(0, dp(AirUiTokens.Space.Sm), 0, 0)
         })
     }
 }
@@ -102,7 +96,7 @@ internal fun actionButton(activity: MainUiHost, text: String, onClick: () -> Uni
         gravity = Gravity.CENTER
         textSize = AirUiTokens.TextSize.Button
         typeface = Typeface.DEFAULT_BOLD
-        setTextColor(colorOnAccent)
+        minimumHeight = dp(AirUiTokens.Layout.IconTouchSize)
         setPadding(dp(AirUiTokens.Space.ButtonH), dp(AirUiTokens.Space.Xxl + AirUiTokens.Space.Xxs), dp(AirUiTokens.Space.ButtonH), dp(AirUiTokens.Space.Xxl + AirUiTokens.Space.Xxs))
         val params = LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
@@ -110,10 +104,7 @@ internal fun actionButton(activity: MainUiHost, text: String, onClick: () -> Uni
         )
         params.setMargins(0, dp(AirUiTokens.Space.Xxl), 0, 0)
         layoutParams = params
-        background = GradientDrawable().apply {
-            cornerRadius = dp(AirUiTokens.Radius.Md).toFloat()
-            setColor(colorAccent)
-        }
+        activity.styleAirTonalButton(this, AirTonalButtonTone.PRIMARY)
         enableSoftPressFeedback(AirUiTokens.Motion.DefaultPressScale)
         setOnClickListener {
             onClick()
@@ -128,7 +119,7 @@ internal fun dangerActionButton(activity: MainUiHost, text: String, onClick: () 
         gravity = Gravity.CENTER
         textSize = AirUiTokens.TextSize.Button
         typeface = Typeface.DEFAULT_BOLD
-        setTextColor(colorDanger)
+        minimumHeight = dp(AirUiTokens.Layout.IconTouchSize)
         setPadding(
             dp(AirUiTokens.Space.Xxl + AirUiTokens.Space.Xxs),
             dp(AirUiTokens.Space.Lg),
@@ -139,11 +130,15 @@ internal fun dangerActionButton(activity: MainUiHost, text: String, onClick: () 
             ViewGroup.LayoutParams.WRAP_CONTENT,
             ViewGroup.LayoutParams.WRAP_CONTENT
         )
-        background = GradientDrawable().apply {
-            cornerRadius = dp(AirUiTokens.Radius.Pill).toFloat()
-            setColor(colorSurfaceLight)
-            setStroke(dp(AirUiTokens.Stroke.Hairline), colorDanger)
-        }
+        activity.styleAirTonalButton(
+            this,
+            AirTonalButtonTone.DANGER,
+            radiusDp = if (activity.buttonStyle() == ButtonStyle.SOLID) {
+                AirUiTokens.Radius.Pill
+            } else {
+                AirUiTokens.Radius.Md
+            }
+        )
         enableSoftPressFeedback(AirUiTokens.Motion.DefaultPressScale)
         setOnClickListener {
             onClick()
@@ -161,12 +156,9 @@ internal fun horizontalButtons(activity: MainUiHost, vararg buttons: Pair<String
                 gravity = Gravity.CENTER
                 textSize = AirUiTokens.TextSize.Button
                 typeface = Typeface.DEFAULT_BOLD
-                setTextColor(colorOnAccent)
+                minimumHeight = dp(AirUiTokens.Layout.IconTouchSize)
                 setPadding(dp(AirUiTokens.Space.Xl), dp(AirUiTokens.Space.Xxl + AirUiTokens.Space.Xxs), dp(AirUiTokens.Space.Xl), dp(AirUiTokens.Space.Xxl + AirUiTokens.Space.Xxs))
-                background = GradientDrawable().apply {
-                    cornerRadius = dp(AirUiTokens.Radius.Md).toFloat()
-                    setColor(colorAccent)
-                }
+                activity.styleAirTonalButton(this, AirTonalButtonTone.PRIMARY)
                 enableSoftPressFeedback(AirUiTokens.Motion.OptionPressScale)
                 setOnClickListener {
                     pair.second()
@@ -191,8 +183,8 @@ internal fun settingRow(
     }
     val valueView = TextView(activity).apply {
         text = value
-        textSize = AirUiTokens.TextSize.BodySmall
-        setTextColor(colorTextMuted)
+        textSize = AirUiTokens.TextSize.Body
+        setTextColor(colorText)
         gravity = Gravity.START
         if (valuePolicy == TextDisplayPolicy.SingleLineSummary) bindReadOnlyText(this, name)
     }
@@ -203,10 +195,10 @@ internal fun settingRow(
         valueView = if (valuePolicy == TextDisplayPolicy.ExpandableSummary) expandableText(valueView) else valueView,
         trailingView = trailingView,
         horizontalGapPx = dp(AirUiTokens.Space.Xxl + AirUiTokens.Space.Xxs),
-        verticalGapPx = dp(AirUiTokens.Space.Sm),
+        verticalGapPx = dp(AirUiTokens.Space.Lg),
         trailingGapPx = dp(AirUiTokens.Space.Xl)
     ).apply {
-        setPadding(0, dp(AirUiTokens.Space.Xxl), 0, dp(AirUiTokens.Space.Sm))
+        setPadding(0, dp(AirUiTokens.Space.Xl), 0, dp(AirUiTokens.Space.Xl))
     }
 }
 
@@ -293,18 +285,6 @@ internal fun spacer(activity: MainUiHost, height: Int): View  = with(activity) s
     return View(this).apply {
         layoutParams = LinearLayout.LayoutParams(1, dp(height))
     }
-}
-
-internal fun animatePageEnter(activity: MainUiHost, view: View, fromRight: Boolean) = with(activity) animatePageEnter@ {
-    val distance = dp(AirUiTokens.Layout.PageEnterDistance).toFloat() * if (fromRight) 1f else -1f
-    view.alpha = 0f
-    view.translationX = distance
-    view.animate()
-        .alpha(AirUiTokens.Motion.RestAlpha)
-        .translationX(0f)
-        .setDuration(AirUiTokens.Motion.PageEnterMs)
-        .setInterpolator(DecelerateInterpolator())
-        .start()
 }
 
 internal fun animateChildrenCascade(activity: MainUiHost, root: View) = with(activity) animateChildrenCascade@ {

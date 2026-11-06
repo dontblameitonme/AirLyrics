@@ -99,8 +99,8 @@ android {
         minSdk = 26
         //noinspection OldTargetApi
         targetSdk = 36
-        versionCode = 19
-        versionName = "1.2.7-lyricspage.4"
+        versionCode = 20
+        versionName = "1.2.8-lyricspage.1"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         ndk {
@@ -195,9 +195,12 @@ kotlin {
 
 dependencies {
     implementation(libs.androidx.activity.ktx)
+    implementation(libs.androidx.dynamicanimation)
     implementation(libs.androidx.appcompat)
     implementation(libs.androidx.core.ktx)
     implementation(libs.material)
+    implementation(libs.androidx.recyclerview)
+    implementation(libs.androidx.viewpager2)
     implementation(libs.androidx.documentfile)
     implementation(libs.androidx.lifecycle.runtime.ktx)
     implementation(libs.androidx.lifecycle.viewmodel.ktx)

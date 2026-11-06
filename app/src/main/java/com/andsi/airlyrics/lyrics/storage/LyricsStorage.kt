@@ -39,6 +39,7 @@ object LyricsStorage {
 
     const val SOURCE_PROVIDER_CACHE = "provider_cache"
     const val SOURCE_MANUAL_IMPORT = "manual_import"
+    const val SOURCE_MANUAL_EDIT = "manual_edit"
     const val SOURCE_DOWNLOADED = "downloaded"
     // Persisted compatibility contract. Do not change the serialized value.
     const val SOURCE_WORD_BY_WORD_FALLBACK = "karaoke_fallback"
@@ -120,7 +121,10 @@ object LyricsStorage {
         val plainProvider: String,
         val updatedAt: Long,
         val indexKey: String = "",
-        val album: String = ""
+        val album: String = "",
+        val matchedTitle: String = "",
+        val matchedArtist: String = "",
+        val matchedDurationMs: Long = 0L
     ) {
         val friendlyTitle: String
             get() = if (title.isNotBlank()) {
@@ -144,7 +148,13 @@ object LyricsStorage {
     }
 
     internal fun localLyricsFileSize(context: Context, relativeFile: String): Long = withStorageLock {
-        LyricsFileStore.storedLyricsFileSize(context, relativeFile)
+        if (relativeFile.startsWith(SpicyLyricsCache.PREFIX)) {
+            SpicyLyricsCache.forContext(context)
+                .item(relativeFile.removePrefix(SpicyLyricsCache.PREFIX))
+                ?.sizeBytes ?: 0L
+        } else {
+            LyricsFileStore.storedLyricsFileSize(context, relativeFile)
+        }
     }
 
     fun readLocalLyricsItemText(
@@ -236,7 +246,10 @@ object LyricsStorage {
         album: String = "",
         plainSource: String = SOURCE_DOWNLOADED,
         plainProvider: String = "local",
-        overwrite: Boolean = true
+        overwrite: Boolean = true,
+        matchedTitle: String = "",
+        matchedArtist: String = "",
+        matchedDurationMs: Long = 0L
     ): Boolean = withStorageLock {
         if (plainProvider == "spicy") return@withStorageLock false
         val saved = PlainLyricsStorageOps.savePlainLyrics(
@@ -248,7 +261,10 @@ object LyricsStorage {
             album = album,
             plainSource = plainSource,
             plainProvider = plainProvider,
-            overwrite = overwrite
+            overwrite = overwrite,
+            matchedTitle = matchedTitle,
+            matchedArtist = matchedArtist,
+            matchedDurationMs = matchedDurationMs
         )
         if (saved) markContentChanged()
         saved
@@ -481,7 +497,9 @@ object LyricsStorage {
 
     fun scheduleCacheMaintenance(context: Context) {
         val app = context.applicationContext
-        Thread({ runCatching { pruneOnlineCache(app) } }, "AirLyrics-CacheCleanup").apply { isDaemon = true }.start()
+        Thread({
+            runCatching { pruneOnlineCache(app) }
+        }, "AirLyrics-CacheCleanup").apply { isDaemon = true }.start()
         val scheduler = app.getSystemService(android.app.job.JobScheduler::class.java)
         val job = android.app.job.JobInfo.Builder(7301, android.content.ComponentName(app, SpicyCacheCleanupService::class.java))
             .setPeriodic(24 * 60 * 60 * 1000L).build()
