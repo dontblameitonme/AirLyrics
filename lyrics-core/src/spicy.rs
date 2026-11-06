@@ -1,7 +1,10 @@
 //! Spotify identity resolution and Spicy developer API. Never log credentials or response bodies.
 use crate::matching::{build_search_keywords, score_candidate, MatchMetadata};
-use openssl::{hash::MessageDigest, pkey::PKey, sign::Signer};
+use hmac::{Hmac, Mac};
+use sha1::Sha1;
 use regex::Regex;
+
+type HmacSha1 = Hmac<Sha1>;
 use reqwest::{Client, Response};
 use serde_json::{json, Value};
 use std::{
@@ -131,12 +134,9 @@ fn totp(secret: &str, seconds: u64) -> Result<String, String> {
         .enumerate()
         .map(|(i, c)| (c ^ ((i % 33 + 9) as u16)).to_string())
         .collect();
-    let pkey = PKey::hmac(key.as_bytes()).map_err(|_| err("NativeError"))?;
-    let mut signer = Signer::new(MessageDigest::sha1(), &pkey).map_err(|_| err("NativeError"))?;
-    signer
-        .update(&(seconds / 30).to_be_bytes())
-        .map_err(|_| err("NativeError"))?;
-    let digest = signer.sign_to_vec().map_err(|_| err("NativeError"))?;
+    let mut mac = HmacSha1::new_from_slice(key.as_bytes()).map_err(|_| err("NativeError"))?;
+    mac.update(&(seconds / 30).to_be_bytes());
+    let digest = mac.finalize().into_bytes();
     let offset = (digest[digest.len() - 1] & 15) as usize;
     let code = u32::from_be_bytes(
         digest[offset..offset + 4]

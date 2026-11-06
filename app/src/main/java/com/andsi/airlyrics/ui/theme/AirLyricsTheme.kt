@@ -85,6 +85,7 @@ internal object AirLyricsTheme {
                 accentSoft = scheme.secondary,
                 accentPink = scheme.tertiary,
                 accentMint = scheme.secondaryContainer,
+                successIcon = scheme.secondary,
                 danger = scheme.error,
                 textStrong = scheme.onSurface,
                 text = scheme.onSurfaceVariant,
