@@ -222,14 +222,11 @@
           "reason": "Implement UI-owned contracts and assemble screens."
         },
         {
-        {
           "group": "songinfo",
           "reason": "Composition root."
         },
         {
           "group": "apple",
-          "reason": "Composition root."
-        }
           "reason": "Composition root."
         }
       ]

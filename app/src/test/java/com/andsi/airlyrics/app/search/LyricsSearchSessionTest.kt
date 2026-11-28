@@ -6,6 +6,11 @@ import com.andsi.airlyrics.lyrics.*
 import com.andsi.airlyrics.lyrics.search.LyricsCandidate
 import com.andsi.airlyrics.lyrics.search.ManualLyricsFetchResult
 import com.andsi.airlyrics.lyrics.search.LyricsUnavailableReason
+import com.andsi.airlyrics.lyrics.search.ManualWordSource
+import com.andsi.airlyrics.lyrics.search.ManualWordVersion
+import com.andsi.airlyrics.lyrics.search.*
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.*
@@ -21,10 +26,35 @@ class LyricsSearchSessionTest {
         val idQueries = mutableListOf<String>()
         var idResultMissing = false
         var previewFetches = 0
-        override fun findBySpotifyId(id:String,mediaSong:SongIdentity?,target:SongIdentity,token:LyricsLookupCancellationToken):com.andsi.airlyrics.lyrics.search.SpotifyIdLyricsResult? {
+        val wordQueries = mutableListOf<Pair<SongIdentity,ManualWordSource>>()
+        val pages = mutableListOf<Int>()
+        var catalogue:(SongIdentity,ManualWordSource,Int,LyricsLookupCancellationToken)->ManualWordPage = { q,s,p,_ ->
+            ManualWordPage(listOf(ManualWordRecording(s,"42",q)),p)
+        }
+        var detailLoads=0
+        var downloads=0
+        var details:(ManualWordRecording,LyricsLookupCancellationToken)->ManualWordDetails = { r,_ ->
+            ManualWordDetails(listOf(ManualWordVersion(r.id,r.source,r.song,
+                LyricsProviderResult(r.source.key,r.source.key,"[00:01.00]Line"))))
+        }
+        var download:(ManualWordOption,LyricsLookupCancellationToken)->ManualWordDetails = { _,_->ManualWordDetails() }
+        var appliedLyrics: LyricsProviderResult? = null
+        override fun searchWordRecordings(source:ManualWordSource,query:SongIdentity,page:Int,keyword:String,token:LyricsLookupCancellationToken):ManualWordPage {
+            wordQueries+=query to source; pages+=page
+            return catalogue(query,source,page,token)
+        }
+        override fun loadWordRecording(recording:ManualWordRecording,token:LyricsLookupCancellationToken):ManualWordDetails {
+            detailLoads++
+            return details(recording,token)
+        }
+        override fun loadWordOption(option:ManualWordOption,token:LyricsLookupCancellationToken):ManualWordDetails {
+            downloads++
+            return download(option,token)
+        }
+        override fun findBySpotifyId(id:String,mediaSong:SongIdentity?,target:SongIdentity,token:LyricsLookupCancellationToken):SpotifyIdLyricsResult? {
             idQueries += id
             if (idResultMissing) return null
-            return com.andsi.airlyrics.lyrics.search.SpotifyIdLyricsResult(
+            return SpotifyIdLyricsResult(
                 LyricsCandidate(PlainLyricsSearchSource.SPICY,id,mediaSong ?: SongIdentity("","","",0),0.0,spotifyIdMatch=true),
                 LyricsProviderResult("spicy","Spicy","[00:01.00]Exact ID lyrics"),
             )
@@ -67,17 +97,326 @@ class LyricsSearchSessionTest {
         override fun apply(target:SongIdentity,result:LyricsProviderResult,token:LyricsLookupCancellationToken,approvedRevision:String?):Boolean {
             if(failApply) error("disk failure")
             appliedTarget=target
+            appliedLyrics=result
             return true
         }
     }
     private fun TestScope.withSession(sources:Set<PlainLyricsSearchSource> = setOf(source),
-        target:SongIdentity = song, spotifyId:String? = null, block: TestScope.(LyricsSearchSession,FakeAccess)->Unit) {
+        target:SongIdentity = song, spotifyId:String? = null, computation:CoroutineDispatcher?=null,
+        block: TestScope.(LyricsSearchSession,FakeAccess)->Unit) {
         val dispatcher=StandardTestDispatcher(testScheduler)
         Dispatchers.setMain(dispatcher)
         try {
             val access=FakeAccess()
-            block(LyricsSearchSession(target,sources,access,dispatcher,spotifyId),access)
+            block(LyricsSearchSession(target,sources,access,dispatcher,spotifyId,computation=computation ?: dispatcher),access)
         } finally { Dispatchers.resetMain() }
+    }
+    private fun wordVersion(source:ManualWordSource, query:SongIdentity, id:String="42"):ManualWordVersion {
+        val lines=listOf(WordByWordLine(1000,2000,"你好",listOf(
+            WordByWordSegment("你",1000,1400),WordByWordSegment("好",1400,2000))))
+        return ManualWordVersion(id,source,query,
+            LyricsProviderResult(source.key,source.key,"[00:01.000]你好",
+                wordByWordLines=lines,matchedTitle=query.title))
+    }
+    private class QueuedComputation:CoroutineDispatcher() {
+        private val tasks=ArrayDeque<Runnable>()
+        override fun dispatch(context:CoroutineContext,block:Runnable) { tasks.addLast(block) }
+        fun runQueued() { while(tasks.isNotEmpty()) tasks.removeFirst().run() }
+    }
+
+    @Test fun completeBatchIncludesLowSimilarityRowsAndWaitsForLocalPreparation()=runTest {
+        val worker=QueuedComputation()
+        withSession(computation=worker) { session,access ->
+            access.catalogue={ q,s,p,_ -> ManualWordPage(
+                listOf(ManualWordRecording(s,"low",q,related=false)),p,hasMore=true) }
+            session.searchWordLyrics(song);runCurrent()
+            assertTrue(session.state.value.results.getValue(source).loading)
+            assertTrue(session.state.value.results.getValue(source).candidates.isEmpty())
+            worker.runQueued();runCurrent()
+            val preparing=session.state.value.results.getValue(source)
+            assertTrue(preparing.wordResults.values.none { it.loading })
+            assertTrue(preparing.loading)
+            assertTrue(preparing.candidates.isEmpty())
+            worker.runQueued();runCurrent()
+            val ready=session.state.value.results.getValue(source)
+            assertFalse(ready.loading)
+            assertEquals(ManualWordSource.entries.size,ready.candidates.size)
+            assertTrue(ready.candidates.all { it.recording?.related==false })
+            assertEquals(ManualWordSource.entries.map { 1 },access.pages)
+            assertEquals(0,access.detailLoads)
+        }
+    }
+
+    @Test fun newWordQuerySupersedesAQueuedBatch()=runTest {
+        val worker=QueuedComputation()
+        withSession(computation=worker) { session,_ ->
+            session.searchWordLyrics(song);runCurrent()
+            worker.runQueued();runCurrent()
+            val replacement=song.copy(title="New query")
+            session.searchWordLyrics(replacement);runCurrent()
+            worker.runQueued();runCurrent()
+            worker.runQueued();runCurrent()
+            val ready=session.state.value.results.getValue(source)
+            assertFalse(ready.loading)
+            assertEquals(replacement,ready.wordQuery)
+            assertEquals(ManualWordSource.entries.size,ready.candidates.size)
+            assertTrue(ready.candidates.all { it.song==replacement })
+        }
+    }
+
+    @Test fun regularSearchCannotBeOverwrittenByQueuedWordPreparation()=runTest {
+        val worker=QueuedComputation()
+        withSession(computation=worker) { session,_ ->
+            session.searchWordLyrics(song);runCurrent()
+            worker.runQueued();runCurrent()
+            session.searchNeteaseByTitle();runCurrent()
+            worker.runQueued();runCurrent()
+            val ready=session.state.value.results.getValue(source)
+            assertNull(ready.wordQuery)
+            assertFalse(ready.loading)
+            assertTrue(ready.candidates.isNotEmpty())
+            assertTrue(ready.candidates.all { it.recording==null })
+        }
+    }
+
+    @Test fun ordinarySearchNeverStartsWordLookup()=runTest {
+        withSession { session,access ->
+            session.search();runCurrent()
+            val rows=session.state.value.results.getValue(source).candidates
+            assertEquals(1,rows.size)
+            assertNull(rows.single().wordVersion)
+            session.preview(rows.single());runCurrent()
+            assertTrue(access.wordQueries.isEmpty())
+            assertEquals(LyricsPrecision.LINE,session.state.value.preview!!.lyrics.precision)
+        }
+    }
+    @Test fun catalogueSearchIsLazyAndKeepsQuerySeparateFromApplyTarget()=runTest {
+        withSession(setOf(source,PlainLyricsSearchSource.LRCLIB)) { session,access ->
+            session.search();runCurrent()
+            val other=session.state.value.results[PlainLyricsSearchSource.LRCLIB]
+            val edited=SongIdentity("Edited","Singer","",0)
+            session.searchWordLyrics(edited);runCurrent()
+            assertEquals(ManualWordSource.entries.map { edited },access.wordQueries.map { it.first })
+            assertEquals(0,access.detailLoads)
+            assertEquals(0,access.downloads)
+            assertEquals(song,session.state.value.target)
+            assertEquals(other,session.state.value.results[PlainLyricsSearchSource.LRCLIB])
+            val rows=session.state.value.results.getValue(source).candidates
+            assertEquals(ManualWordSource.entries.size,rows.size)
+            assertTrue(rows.all { it.wordVersion==null && it.recording!=null })
+            session.preview(rows.first());runCurrent()
+            assertEquals(1,access.detailLoads)
+            val versions=session.state.value.results.getValue(source).candidates
+            session.preview(versions.single());runCurrent()
+            assertTrue(session.state.value.canApply)
+            assertNull(access.appliedTarget)
+            session.apply();runCurrent()
+            assertEquals(song,access.appliedTarget)
+        }
+    }
+    @Test fun pageTwoAndLowRelatedRecordingsRemainDiscoverableWithoutDownloads()=runTest {
+        withSession { session,access ->
+            access.catalogue={ q,s,p,_ -> ManualWordPage(
+                (1..20).map { ManualWordRecording(s,"$p:$it",q,related=it!=20) },p,p==1,"fixed keyword") }
+            session.searchWordLyrics(song);runCurrent()
+            assertEquals(20*ManualWordSource.entries.size,session.state.value.results.getValue(source).candidates.size)
+            session.moreWordRecordings(ManualWordSource.NETEASE)
+            session.moreWordRecordings(ManualWordSource.NETEASE)
+            runCurrent()
+            assertEquals(ManualWordSource.entries.map { 1 }+2,access.pages)
+            assertEquals(20*(ManualWordSource.entries.size+1),session.state.value.results.getValue(source).candidates.size)
+            assertEquals(0,access.detailLoads)
+        }
+    }
+    @Test fun laterPagesAppendWithoutReorderingAndKeepTheirOrderAfterDetailNavigation()=runTest {
+        withSession { session,access ->
+            access.catalogue={ q,s,p,_ ->
+                val weak=ManualWordRecording(s,"weak",q,score=0.1,related=false)
+                val songs=if(p==1) listOf(weak,ManualWordRecording(s,"best",q,score=0.6)) else listOf(
+                    weak,ManualWordRecording(s,"new-low",q,score=0.8),
+                    ManualWordRecording(s,"new-high",q,score=1.0))
+                ManualWordPage(songs,p,hasMore=p==1)
+            }
+            session.searchWordLyrics(song);runCurrent()
+            val first=session.state.value.results.getValue(source).candidates
+            val expected=ManualWordSource.entries.map { "recording:${it.key}:best" }+
+                ManualWordSource.entries.map { "recording:${it.key}:weak" }
+            assertEquals(expected,first.map { it.id })
+
+            ManualWordSource.entries.forEach(session::moreWordRecordings)
+            assertTrue(session.state.value.results.getValue(source).loading)
+            assertEquals(first,session.state.value.results.getValue(source).candidates)
+            runCurrent()
+            val more=session.state.value.results.getValue(source).candidates
+            assertEquals(first,more.take(first.size))
+            assertEquals(ManualWordSource.entries.map { "recording:${it.key}:new-high" }+
+                ManualWordSource.entries.map { "recording:${it.key}:new-low" },
+                more.drop(first.size).map { it.id })
+            assertEquals(more.size,more.map { it.id }.toSet().size)
+            assertEquals(0,access.detailLoads)
+
+            session.preview(more.last());runCurrent()
+            assertNotNull(session.state.value.results.getValue(source).wordDetail)
+            session.backToWordRecordings();runCurrent()
+            assertEquals(more,session.state.value.results.getValue(source).candidates)
+
+            val replacement=song.copy(title="Another song")
+            session.searchWordLyrics(replacement);runCurrent()
+            val refreshed=session.state.value.results.getValue(source).candidates
+            assertEquals(expected,refreshed.map { it.id })
+            assertTrue(refreshed.all { it.song==replacement })
+        }
+    }
+
+    @Test fun failedSourceRetryKeepsSuccessfulSongsAndRetriesTheFailedPage()=runTest {
+        withSession { session,access ->
+            access.catalogue={ q,s,p,_ ->
+                if(s==ManualWordSource.NETEASE) error("offline")
+                ManualWordPage(listOf(ManualWordRecording(s,"hash",q)),p)
+            }
+            session.searchWordLyrics(song);runCurrent()
+            assertEquals(setOf("kugou","qq"),session.state.value.results.getValue(source).candidates.map { it.providerKey }.toSet())
+            access.catalogue={ q,s,p,_ -> ManualWordPage(listOf(ManualWordRecording(s,"id",q)),p) }
+            session.retryWordFailure(ManualWordSource.NETEASE);runCurrent()
+            assertEquals(ManualWordSource.entries.map { 1 }+1,access.pages)
+            assertEquals(ManualWordSource.entries.size,session.state.value.results.getValue(source).candidates.size)
+            assertEquals(1,access.wordQueries.count { it.second==ManualWordSource.KUGOU })
+        }
+    }
+    @Test fun anyFailedWordSourceLeavesTheOtherProvidersSelectable()=runTest {
+        for(failed in ManualWordSource.entries) withSession { session,access ->
+            access.catalogue={ q,s,p,_ ->
+                if(s==failed) error("offline")
+                ManualWordPage(listOf(ManualWordRecording(s,"42",q)),p)
+            }
+            session.searchWordLyrics(song);runCurrent()
+            val result=session.state.value.results.getValue(source)
+            assertEquals(ManualWordSource.entries.filter { it!=failed }.map { it.key }.toSet(),
+                result.candidates.map { it.providerKey }.toSet())
+            assertNotNull(result.wordResults.getValue(failed).error)
+            assertEquals(0,access.detailLoads)
+            session.preview(result.candidates.first());runCurrent()
+            session.preview(session.state.value.results.getValue(source).candidates.single());runCurrent()
+            assertTrue(session.state.value.canApply)
+        }
+    }
+    @Test fun qqWordPreviewUsesItsOwnProviderAndIsInvalidatedByChangingTheTarget()=runTest {
+        withSession { session,access ->
+            access.details={ r,_ -> ManualWordDetails(listOf(wordVersion(r.source,r.song,r.id))) }
+            session.searchWordLyrics(song);runCurrent()
+            val qq=session.state.value.results.getValue(source).candidates.single { it.providerKey=="qq" }
+            session.preview(qq);runCurrent()
+            session.preview(session.state.value.results.getValue(source).candidates.single());runCurrent()
+            assertEquals("qq",session.state.value.preview!!.lyrics.plainProviderId)
+            assertNull(access.appliedTarget)
+            session.switchTarget(song.copy(title="Next"))
+            assertNull(session.state.value.preview)
+            session.apply();runCurrent()
+            assertNull(access.appliedTarget)
+        }
+    }
+    @Test fun lineAndWordVersionsSurvivePartialErrorsAndReuseCachedDetails()=runTest {
+        withSession { session,access ->
+            access.details={ r,_ -> ManualWordDetails(listOf(
+                ManualWordVersion(r.id,r.source,r.song,LyricsProviderResult(r.source.key,r.source.key,"[00:01.00]Line")),
+                wordVersion(r.source,r.song,r.id)),partialError=IllegalStateException("translation failed")) }
+            session.searchWordLyrics(song);runCurrent()
+            val row=session.state.value.results.getValue(source).candidates.first()
+            session.preview(row);runCurrent()
+            val result=session.state.value.results.getValue(source)
+            assertEquals(2,result.candidates.size)
+            assertNotNull(result.wordDetail!!.error)
+            assertEquals(2,result.candidates.map { it.id }.distinct().size)
+            result.candidates.forEach { session.preview(it);runCurrent();assertTrue(session.state.value.canApply) }
+            session.backToResults()
+            session.backToWordRecordings()
+            session.preview(row);runCurrent()
+            assertEquals(1,access.detailLoads)
+        }
+    }
+    @Test fun kugouListsEveryLyricCandidateAndDownloadsOnlyTheChosenOne()=runTest {
+        withSession { session,access ->
+            access.details={ r,_ -> ManualWordDetails(options=(1..12).map {
+                ManualWordOption(r,it.toString(),r.song,"key","Creator $it")
+            }) }
+            access.download={ o,_ -> ManualWordDetails(listOf(wordVersion(o.recording.source,o.song,o.key))) }
+            session.searchWordLyrics(song);runCurrent()
+            val kg=session.state.value.results.getValue(source).candidates.single { it.providerKey=="kugou" }
+            session.preview(kg);runCurrent()
+            assertEquals(0,access.downloads)
+            val last=session.state.value.results.getValue(source).candidates.last()
+            assertEquals("12",last.wordOption!!.id)
+            session.preview(last);runCurrent()
+            assertEquals(1,access.downloads)
+            assertEquals("kugou",session.state.value.preview!!.lyrics.plainProviderId)
+            session.backToResults()
+            session.preview(session.state.value.results.getValue(source).candidates.last());runCurrent()
+            assertEquals(1,access.downloads)
+        }
+    }
+    @Test fun lateCatalogueAndDetailsCannotOverwriteNewQueriesOrTargets()=runTest {
+        withSession { session,access ->
+            var old:LyricsLookupCancellationToken?=null
+            access.catalogue={ q,s,p,token ->
+                if(q.title==song.title) { old=token;session.searchWordLyrics(song.copy(title="New")) }
+                ManualWordPage(listOf(ManualWordRecording(s,"id",q)),p)
+            }
+            session.searchWordLyrics(song);runCurrent()
+            assertTrue(old!!.isCancellationRequested)
+            assertTrue(session.state.value.results.getValue(source).candidates.all { it.song.title=="New" })
+            access.details={ _,token ->
+                old=token;session.switchTarget(song.copy(title="Next"));ManualWordDetails()
+            }
+            session.preview(session.state.value.results.getValue(source).candidates.first());runCurrent()
+            assertTrue(old.isCancellationRequested)
+            assertTrue(session.state.value.results.isEmpty())
+        }
+    }
+    @Test fun switchingRecordingsCancelsQueuedDetailsAndReturningRestoresSongs()=runTest {
+        withSession { session,access ->
+            session.searchWordLyrics(song);runCurrent()
+            val songs=session.state.value.results.getValue(source).candidates
+            session.preview(songs.first())
+            session.preview(songs.last());runCurrent()
+            assertEquals(1,access.detailLoads)
+            assertEquals(ManualWordSource.QQ,session.state.value.results.getValue(source).wordDetail!!.recording.source)
+            session.backToWordRecordings();runCurrent()
+            assertEquals(songs,session.state.value.results.getValue(source).candidates)
+        }
+    }
+    @Test fun pendingInternationalResolutionCannotOverwriteWordCatalogue()=runTest {
+        withSession { session,access ->
+            access.internationalQuery=song.copy(title="Alias")
+            session.search()
+            session.searchWordLyrics(song);runCurrent()
+            assertTrue(session.state.value.results.getValue(source).candidates.all { it.recording!=null })
+            session.searchNeteaseByTitle();runCurrent()
+            assertNull(session.state.value.results.getValue(source).wordQuery)
+            assertTrue(session.state.value.results.getValue(source).candidates.all { it.recording==null })
+        }
+    }
+
+    @Test fun failedLyricDoesNotBlockAnotherOptionAndSwitchCancelsDownload()=runTest {
+        withSession { session,access ->
+            access.details={ r,_ -> ManualWordDetails(options=(1..4).map { ManualWordOption(r,"$it",r.song,"key") }) }
+            session.searchWordLyrics(song);runCurrent()
+            session.preview(session.state.value.results.getValue(source).candidates.single { it.providerKey=="kugou" });runCurrent()
+            val rows=session.state.value.results.getValue(source).candidates
+            access.download={ _,_->error("bad KRC") }
+            session.preview(rows.first());runCurrent()
+            assertNotNull(session.state.value.results.getValue(source).wordDetail!!.options.values.single().error)
+            access.download={ o,_->ManualWordDetails(listOf(wordVersion(o.recording.source,o.song,o.key))) }
+            session.preview(rows.last());runCurrent()
+            assertTrue(session.state.value.canApply)
+            session.backToResults()
+            var token:LyricsLookupCancellationToken?=null
+            access.download={ _,t->token=t;session.backToWordRecordings();ManualWordDetails() }
+            session.preview(rows[1]);runCurrent()
+            assertTrue(token!!.isCancellationRequested)
+            assertNull(session.state.value.preview)
+            session.preview(session.state.value.results.getValue(source).candidates.last());runCurrent()
+            assertTrue(session.state.value.results.getValue(source).wordDetail!!.options.values.none { it.loading })
+        }
     }
     @Test fun sessionIdIsPinnedAlongsideNormalResultsAndPreviewReusesLyrics()=runTest {
         val id="5l94Up12BJSjhH7Mhr2ji4"

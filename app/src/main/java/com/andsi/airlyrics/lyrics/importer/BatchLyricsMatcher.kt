@@ -2,7 +2,6 @@ package com.andsi.airlyrics.lyrics.importer
 
 import com.andsi.airlyrics.core.model.SongIdentity
 
-/** Matches only inside the explicit selection. Never guesses from list order or fuzzy titles. */
 internal object BatchLyricsMatcher {
     data class Target(val key: String, val song: SongIdentity)
     data class Document(val name: String, val title: String = "", val artist: String = "", val targetKey: String = "")
@@ -20,7 +19,6 @@ internal object BatchLyricsMatcher {
                 eligible.filter { target ->
                     val songTitle = normalize(target.song.title)
                     val songArtist = normalize(target.song.artist)
-                    // Metadata, when present, must agree; a filename cannot override a conflicting tag.
                     (title.isBlank() || title == songTitle) && (artist.isBlank() || artist == songArtist) &&
                         (title.isNotBlank() || stem == songTitle ||
                             (songArtist.isNotBlank() && stem in setOf("$songArtist - $songTitle", "$songTitle - $songArtist")))

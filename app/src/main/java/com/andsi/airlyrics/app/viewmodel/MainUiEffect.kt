@@ -2,9 +2,7 @@ package com.andsi.airlyrics.app.viewmodel
 
 import androidx.annotation.StringRes
 import com.andsi.airlyrics.core.model.SongIdentity
-import com.andsi.airlyrics.lyrics.LyricsLookupException
 
-/** One-off Android UI work emitted by the retained main-screen state owner. */
 internal sealed interface MainUiEffect {
     data object RestoreOperationConfirmation : MainUiEffect
     data object RequestOverlayPermission : MainUiEffect
@@ -25,10 +23,6 @@ internal sealed interface MainUiEffect {
         val wordByWord: Boolean
     ) : MainUiEffect
 
-    data class ShowLyricsLookupError(
-        val error: LyricsLookupException
-    ) : MainUiEffect
-
     data class ShowLyricsImportChoices(
         val target: SongIdentity,
         val plainImportEnabled: Boolean,
@@ -36,6 +30,7 @@ internal sealed interface MainUiEffect {
     ) : MainUiEffect
 
     data class FloatingFontImported(
-        val displayName: String
+        val displayName: String,
+        val fontId: String = "custom"
     ) : MainUiEffect
 }

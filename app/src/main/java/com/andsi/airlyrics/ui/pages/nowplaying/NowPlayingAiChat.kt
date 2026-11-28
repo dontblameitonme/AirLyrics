@@ -214,7 +214,7 @@ internal fun showAiIntroSheet(host: MainUiHost, ui: Context, track: NowPlayingTr
                             maxLines = 1
                             ellipsize = TextUtils.TruncateAt.END
                         }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = host.dp(8) })
-                        setOnClickListener { host.uiActions.openUrl(source.url) }
+                        setOnClickListener { host.openUrl(source.url) }
                     })
                 }
             }

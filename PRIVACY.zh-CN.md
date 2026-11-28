@@ -2,7 +2,7 @@
 
 [English](PRIVACY.md) · [简体中文](PRIVACY.zh-CN.md)
 
-AirLyrics 用于在 Android 上显示同步悬浮歌词。开发者不会从应用接收个人数据；可选联网功能会直接连接所选服务。
+AirLyrics 用于在 Android 上显示同步悬浮歌词。开发者不会从应用接收个人数据。联网功能直接连接各自使用的服务。
 
 ## 数据收集
 
@@ -20,8 +20,9 @@ AirLyrics 只会在功能需要时请求以下 Android 权限：
 | 通知访问权限    | 从本机通知 / 媒体会话中检测当前播放媒体信息 |
 | 通知权限      | 让 Android 能看到前台悬浮歌词服务   |
 | 使用情况访问    | 判断“显示范围”所选应用是否可见（Android 10+） |
-| 网络访问      | 使用联网歌词搜索或 Apple Music 登录时连接对应服务 |
+| 网络访问      | 搜索歌词、登录 Apple Music，并在支持的版本中检查应用更新 |
 | 文件选择器     | 导入或导出本地歌词文件             |
+| 安装未知应用   | 允许支持应用内更新的版本通过 Android 请求安装更新 |
 
 通知访问权限只在设备本地用于检测媒体播放信息，例如播放应用、标题、歌手、专辑、播放状态和可用媒体控制。AirLyrics 不会上传通知内容。
 
@@ -37,13 +38,19 @@ AirLyrics 可能会在设备上保存应用设置、已选择的媒体源信息�
 
 当用户使用联网歌词搜索时，AirLyrics 会向歌词提供方发送完成搜索所需的请求。这可能包含歌曲相关信息，例如标题、歌手、专辑和时长。
 
+逐字歌词搜索直接连接网易云音乐、酷狗音乐或 QQ 音乐，请求可能包含搜索条件、所选歌曲的 ID 或哈希，以及提供方的歌词 ID 和访问密钥。
+
 除 Apple Music 账号请求外，AirLyrics 不会在歌词搜索中加入账号令牌、统计标识或广告标识。
 
 Apple Music 登录在应用内的 Apple 页面完成，AirLyrics 不读取 Apple ID 密码。应用会将保存的账号令牌直接发送给 Apple，用于验证账号和获取歌词。在 AirLyrics 中退出登录会删除应用保存的令牌和地区信息；Apple 页面在 WebView 中的 Cookie 可能仍留在设备上。应用已关闭备份。
 
-选择 Spicy Lyrics 后，AirLyrics 会向 Spotify 发送歌曲标题以匹配录音，再向 Spicy Lyrics API 发送匹配到的 Spotify 曲目 ID。请求使用应用的 publishable key，这些服务也会收到 IP 地址等正常网络信息。此过程不经过 AirLyrics 服务器。
+选择 Spicy Lyrics 后，AirLyrics 会使用所选 Spotify 播放器提供或你输入的曲目 ID，直接向 Spicy Lyrics API 请求歌词。没有 ID 时，会先向 Spotify 发送歌曲标题以匹配录音。粘贴 ID 搜索时，还会向 Spotify 查询该曲目的标题。Spicy 请求使用应用的 publishable key，这些服务也会收到 IP 地址等正常网络信息。此过程不经过 AirLyrics 服务器。
 
 Spicy 歌词及其编辑内容存放在不参与备份的应用私有目录中，从获取之日起最多可使用 30 天。到期后不可读取，并在访问、启动应用或定期清理时删除；应用停止运行时，Android 可能延迟后台清理。AirLyrics 不为这些内容提供文件导出或分享功能。
+
+## 应用更新
+
+启用应用内更新的版本会自动向 GitHub 检查新版本。GitHub 会收到请求 IP 地址等常规网络信息。点击 **更新** 后，APK 会下载到应用缓存。安装前需要在 Android 中确认。
 
 ## 第三方服务
 

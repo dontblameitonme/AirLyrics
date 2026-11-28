@@ -69,7 +69,6 @@ fn key_regex() -> &'static Regex {
     RE.get_or_init(|| Regex::new(r#"itunes:key="([^"]+)""#).expect("key regex"))
 }
 
-/// Parses `12.345`, `1:02.345` and `1:02:03.456`.
 pub(crate) fn parse_time(value: &str) -> Option<u64> {
     let trimmed = value.trim();
     if trimmed.is_empty() {
@@ -97,19 +96,16 @@ fn decode_entities(value: &str) -> String {
 }
 
 fn strip_tags(value: &str) -> String {
-    let stripped = strip_tags_raw(value);
+    let stripped = strip_tags_preserving_spacing(value);
     decode_entities(stripped.trim())
 }
 
-/// Removes tags but keeps the interior spacing, so text split across several spans still
-/// renders with the whitespace between its words.
-fn strip_tags_raw(value: &str) -> String {
+fn strip_tags_preserving_spacing(value: &str) -> String {
     static TAGS: OnceLock<Regex> = OnceLock::new();
     let regex = TAGS.get_or_init(|| Regex::new(r"(?s)<[^>]+>").expect("tag regex"));
     decode_entities(&regex.replace_all(value, ""))
 }
 
-/// Parses Apple's lyric TTML into timed lines, word spans and per-line translations.
 pub(crate) fn parse_ttml(ttml: &str) -> ParsedTtml {
     let mut parsed = ParsedTtml::default();
     for (source_index, paragraph) in paragraph_regex().captures_iter(ttml).enumerate() {
@@ -238,7 +234,7 @@ fn collect_timed_spans(fragment: &str, words: &mut Vec<Word>) {
             collect_timed_spans(inner, words);
             continue;
         };
-        let text = strip_tags_raw(inner);
+        let text = strip_tags_preserving_spacing(inner);
         if text.trim().is_empty() {
             continue;
         }
@@ -250,8 +246,6 @@ fn collect_timed_spans(fragment: &str, words: &mut Vec<Word>) {
     }
 }
 
-/// Finds the `</span>` that closes a span whose inner content starts at `from`, skipping over
-/// nested spans. Returns the offset just past the closing tag.
 fn find_span_close(from: usize, fragment: &str) -> Option<usize> {
     let mut depth = 1usize;
     let mut cursor = from;
@@ -388,8 +382,6 @@ fn select_candidate(
             Some((index, difference, assessment.score.total))
         })
         .collect();
-    // The match score is the primary signal; the duration difference only breaks ties. A
-    // closer-but-wrong release must not outrank the best-scoring candidate.
     scored.sort_by(|left, right| {
         right
             .2
@@ -701,7 +693,6 @@ fn check_status(response: &reqwest::Response) -> Result<(), String> {
     }
 }
 
-/// Manual choices are ranked, never filtered by the automatic acceptance policy.
 pub(crate) fn manual(
     raw: &str,
     user: &str,
@@ -787,7 +778,6 @@ async fn manual_request(
     }
 }
 
-/// Shared offline/network TTML conversion. Trace fields describe the parser output, not UI policy.
 pub(crate) fn parse_native(ttml: &str) -> (Value, Value) {
     let parsed = parse_ttml(ttml);
     let has_translation_blocks = translation_regex().is_match(ttml);
@@ -1120,6 +1110,37 @@ mod tests {
         assert!(translated.contains("[00:22.18]拦路雨偏似雪花"));
     }
 
+    #[test]
+    fn native_payload_keeps_first_nested_background_word_and_its_translation() {
+        let (native, _) = parse_native(include_str!(
+            "../../app/src/test/resources/apple/rainbow-tr-zh-Hans.ttml"
+        ));
+        let echo = native["word_by_word"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|line| line["start_ms"] == 141_705)
+            .unwrap();
+        assert_eq!(echo["text"], "看不見妳的笑 我怎麼睡得著 (睡得著)");
+        assert_eq!(
+            echo["segments"][7],
+            json!({"text": "(睡得", "start_ms": 146_208, "end_ms": 147_935})
+        );
+        assert_eq!(
+            echo["segments"][8],
+            json!({"text": "著)", "start_ms": 147_935, "end_ms": 148_824})
+        );
+        assert_eq!(
+            echo["translated_text"],
+            "看不见你的笑 我怎么睡得著 (睡得著)"
+        );
+        assert!(native["translated_lrc"]
+            .as_str()
+            .unwrap()
+            .lines()
+            .any(|line| line == "[02:21.70]看不见你的笑 我怎么睡得著 (睡得著)"));
+    }
+
     const PARTIAL_TRANSLATIONS: &str = r#"<tt><body><div>
 <p begin="1.009" end="2" itunes:key="L1"><span begin="1.009" end="2">one</span></p>
 <p begin="2.019" end="3" itunes:key="L2"><span begin="2.019" end="3">two</span></p>
@@ -1256,8 +1277,6 @@ mod tests {
 
     #[test]
     fn cross_script_candidate_requires_strong_artist_and_matching_duration() {
-        // The localized annotation supplies title evidence while the full query and
-        // candidate still differ in script. Duration alone must not corroborate it.
         let mut candidate = catalogue_candidate("Sunny Day", "无关歌手", 200_000);
         assert_eq!(
             select_candidate(

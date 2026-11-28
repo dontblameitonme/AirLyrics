@@ -54,6 +54,8 @@ If something isn't working or there's a feature you'd like to see, you're very w
 3. Play some music, then manually select the corresponding player on the **Media** page.
 4. Open the **Floating** page and tap **Show** in the bottom bar.
 
+Release builds can check for and install GitHub updates in **Settings > About**.
+
 For more settings and help with common problems, see the [User Guide](docs/USER_GUIDE.md).
 
 ---
@@ -62,17 +64,18 @@ For more settings and help with common problems, see the [User Guide](docs/USER_
 
 - **Lyrics search and import**: Follows song changes in the selected player and searches NetEase
   Cloud Music, Musixmatch, LRCLIB, Spicy Lyrics, or Apple Music (sign-in required). You can also
-  search across sources manually, preview results, and import local LRC and TTML files, including
-  LDDC word-timed LRC. Lyrics can show translations and word-by-word highlighting.
-- **Overlay appearance**: Adjust the font, weight, colors, opacity, window style, and transition
-  animations, with a live preview as you make changes. You can also import your own fonts.
-- **Themes**: Choose a light or dark theme, or follow the system setting, with several accent colors
-  available.
+  search across sources manually, preview results, and import local LRC, TTML, and TXT files, including
+  LDDC word-timed LRC. Timed lyrics can show translations and word-by-word highlighting; plain text
+  lyrics can be saved and edited but cannot be displayed in the overlay.
+  Manual word-by-word search also supports NetEase Cloud Music, Kugou, and QQ Music.
+- **Overlay appearance**: Adjust the font, weight, colors, opacity, glow, window style, and transition
+  animations with a live preview. Manage custom fonts, including TTC collections, and blur the
+  window background on supported devices.
 - **Display controls**: Automatically hide lyrics when playback is paused, lock the window, let taps
   pass through it, or control it from the notification. You can also limit the overlay to selected
   apps.
 - **Lyrics management**: Save timing offsets for individual songs, and browse, search, edit, export,
-  import, or delete saved lyrics, including batch actions.
+  import, or delete saved lyrics, including batch actions. Edit word text and timing in word-by-word lyrics.
 
 ---
 
@@ -158,8 +161,9 @@ AirLyrics uses the following permissions and system features:
 | Notification access | Read information about the media currently playing |
 | Notifications | Show the foreground service notification and control buttons |
 | Usage access | Check whether selected apps are visible to control when the lyrics overlay appears (optional, Android 10+) |
-| Network access | Search for lyrics online |
+| Network access | Search for lyrics online and check for app updates in GitHub builds |
 | File picker | Import local lyrics and choose a folder for saving lyrics |
+| Install unknown apps | Install a GitHub update with Android confirmation |
 
 For details about permissions, data storage, and online searches, see the
 [Privacy Policy](PRIVACY.md).
@@ -173,7 +177,7 @@ For details about permissions, data storage, and online searches, see the
 | [Documentation Home](docs/README.md) | English documentation index |
 | [Privacy Policy](PRIVACY.md) | Permissions, data storage, and online searches |
 | [User Guide](docs/USER_GUIDE.md) | Usage instructions and common problems |
-| [Lyrics Formats](docs/LYRICS_FORMAT.md) | Importing local LRC and TTML files |
+| [Lyrics Formats](docs/LYRICS_FORMAT.md) | Importing local LRC, TTML, and TXT files |
 | [Contributing Guide](docs/CONTRIBUTING.md) | Development setup, contribution workflow, and code locations |
 | [Project Architecture](docs/ARCHITECTURE.md) | Modules and how the app runs |
 
@@ -234,6 +238,7 @@ Thanks so much to everyone who has shared feedback or contributed.
 ## Acknowledgments
 
 - [waylyrics](https://github.com/waylyrics/waylyrics)
+- [Lyrics-Helper](https://github.com/ChouChiu/Lyrics-Helper): cloud QRC decryption (Apache-2.0; [notice](app/src/main/assets/third_party/lyrics-helper/NOTICE)).
 
 ---
 

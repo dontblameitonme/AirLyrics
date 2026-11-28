@@ -2,6 +2,7 @@ package com.andsi.airlyrics.ui.components
 
 import android.annotation.SuppressLint
 import android.animation.LayoutTransition
+import android.animation.ValueAnimator
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.view.Gravity
@@ -16,6 +17,7 @@ import android.widget.TextView
 import androidx.appcompat.widget.SwitchCompat
 import com.andsi.airlyrics.core.model.ButtonStyle
 import com.andsi.airlyrics.ui.model.MainUiHost
+import com.andsi.airlyrics.ui.theme.bindAppearance
 import com.andsi.airlyrics.ui.theme.colorAccent
 import com.andsi.airlyrics.ui.theme.colorCard
 import com.andsi.airlyrics.ui.theme.colorOnAccent
@@ -65,7 +67,7 @@ internal fun sectionTitle(activity: MainUiHost, title: String): View = with(acti
             text = title
             textSize = AirUiTokens.TextSize.PageTitle
             typeface = Typeface.DEFAULT_BOLD
-            setTextColor(colorTextStrong)
+            bindAppearance(this) { it.setTextColor(colorTextStrong) }
         })
     }
 }
@@ -85,6 +87,12 @@ internal fun card(activity: MainUiHost, content: LinearLayout.() -> Unit): Linea
             cornerRadius = dp(AirUiTokens.Radius.Card).toFloat()
             setColor(colorCard)
             setStroke(dp(AirUiTokens.Stroke.Hairline), colorStroke)
+        }
+        bindAppearance(this) { card ->
+            (card.background as GradientDrawable).apply {
+                setColor(colorCard)
+                setStroke(dp(AirUiTokens.Stroke.Hairline), colorStroke)
+            }
         }
         content()
     }
@@ -179,12 +187,12 @@ internal fun settingRow(
     val labelView = TextView(activity).apply {
         text = name
         textSize = AirUiTokens.TextSize.Button
-        setTextColor(colorTextStrong)
+        bindAppearance(this) { it.setTextColor(colorTextStrong) }
     }
     val valueView = TextView(activity).apply {
         text = value
         textSize = AirUiTokens.TextSize.Body
-        setTextColor(colorText)
+        bindAppearance(this) { it.setTextColor(colorText) }
         gravity = Gravity.START
         if (valuePolicy == TextDisplayPolicy.SingleLineSummary) bindReadOnlyText(this, name)
     }
@@ -211,7 +219,7 @@ internal fun settingSwitch(
     return SwitchCompat(this).apply {
         this.text = text
         textSize = AirUiTokens.TextSize.Button
-        setTextColor(colorTextStrong)
+        bindAppearance(this) { it.setTextColor(colorTextStrong) }
         isChecked = checked
         applyAirThemeTint(activity)
         setPadding(0, dp(AirUiTokens.Space.Xl), 0, dp(AirUiTokens.Space.Xl))
@@ -259,7 +267,7 @@ internal fun bigText(activity: MainUiHost, text: String): TextView  = with(activ
         this.text = text
         textSize = AirUiTokens.TextSize.Title
         typeface = Typeface.DEFAULT_BOLD
-        setTextColor(colorTextStrong)
+        bindAppearance(this) { it.setTextColor(colorTextStrong) }
     }
 }
 
@@ -267,7 +275,7 @@ internal fun normalText(activity: MainUiHost, text: String): TextView  = with(ac
     return TextView(this).apply {
         this.text = text
         textSize = AirUiTokens.TextSize.Body
-        setTextColor(colorText)
+        bindAppearance(this) { it.setTextColor(colorText) }
         setPadding(0, dp(AirUiTokens.Space.Md), 0, 0)
     }
 }
@@ -276,7 +284,7 @@ internal fun smallHint(activity: MainUiHost, text: String): TextView  = with(act
     return TextView(this).apply {
         this.text = text
         textSize = AirUiTokens.TextSize.BodySmall
-        setTextColor(colorTextMuted)
+        bindAppearance(this) { it.setTextColor(colorTextMuted) }
         setPadding(0, dp(AirUiTokens.Space.Xl), 0, 0)
     }
 }
@@ -313,32 +321,74 @@ internal fun softLayoutTransition(): LayoutTransition {
 
 @SuppressLint("ClickableViewAccessibility")
 internal fun View.enableSoftPressFeedback(pressedScale: Float = AirUiTokens.Motion.DefaultPressScale) {
+    var pressing = false
+    var restingAlpha = alpha
+    fun release(view: View) {
+        if (!pressing) return
+        pressing = false
+        view.animate().cancel()
+        if (!ValueAnimator.areAnimatorsEnabled()) {
+            view.scaleX = AirUiTokens.Motion.RestScale
+            view.scaleY = AirUiTokens.Motion.RestScale
+            view.alpha = restingAlpha
+            return
+        }
+        view.animate()
+            .scaleX(AirUiTokens.Motion.RestScale)
+            .scaleY(AirUiTokens.Motion.RestScale)
+            .alpha(restingAlpha)
+            .setStartDelay(0)
+            .setDuration(AirUiTokens.Motion.PressUpMs)
+            .setInterpolator(if (view.floatingPanelMotionRoot() != null) floatingPanelEaseOut
+                else OvershootInterpolator(AirUiTokens.Motion.OvershootSoft))
+            .start()
+    }
     setOnTouchListener { v, event ->
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
-                v.animate()
-                   .scaleX(pressedScale)
-                   .scaleY(pressedScale)
-                    .alpha(AirUiTokens.Motion.PressAlpha)
-                    .setDuration(AirUiTokens.Motion.PressDownMs)
-                    .setInterpolator(DecelerateInterpolator())
-                    .start()
+                if (v.isEnabled && ValueAnimator.areAnimatorsEnabled()) {
+                    if (!pressing && v.scaleX == AirUiTokens.Motion.RestScale) {
+                        restingAlpha = if (v.floatingPanelMotionRoot() != null) 1f else v.alpha
+                    }
+                    pressing = true
+                    v.animate().cancel()
+                    v.animate()
+                        .scaleX(pressedScale)
+                        .scaleY(pressedScale)
+                        .alpha(restingAlpha * AirUiTokens.Motion.PressAlpha)
+                        .setStartDelay(0)
+                        .setDuration(AirUiTokens.Motion.PressDownMs)
+                        .setInterpolator(if (v.floatingPanelMotionRoot() != null) floatingPanelEaseOut
+                            else DecelerateInterpolator())
+                        .start()
+                }
             }
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                v.animate()
-                    .scaleX(AirUiTokens.Motion.RestScale)
-                    .scaleY(AirUiTokens.Motion.RestScale)
-                    .alpha(AirUiTokens.Motion.RestAlpha)
-                    .setDuration(AirUiTokens.Motion.PressUpMs)
-                    .setInterpolator(OvershootInterpolator(AirUiTokens.Motion.OvershootSoft))
-                    .start()
+            MotionEvent.ACTION_MOVE -> {
+                if (event.x < 0 || event.x > v.width || event.y < 0 || event.y > v.height) release(v)
             }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> release(v)
         }
         false
     }
 }
 
 internal fun playTinyPulse(view: View) {
+    if (!view.isEnabled || !ValueAnimator.areAnimatorsEnabled() ||
+        (view.hasFocus() && !view.isInTouchMode)) {
+        view.animate().cancel()
+        view.scaleX = AirUiTokens.Motion.RestScale
+        view.scaleY = AirUiTokens.Motion.RestScale
+        return
+    }
+    if (view.floatingPanelMotionRoot() != null) {
+        view.animate().cancel()
+        view.animate().scaleX(1f).scaleY(1f).alpha(1f)
+            .setStartDelay(0)
+            .setDuration(AirUiTokens.Motion.PressUpMs)
+            .setInterpolator(floatingPanelEaseOut)
+            .start()
+        return
+    }
     view.animate()
         .scaleX(AirUiTokens.Motion.TinyPulseScale)
         .scaleY(AirUiTokens.Motion.TinyPulseScale)

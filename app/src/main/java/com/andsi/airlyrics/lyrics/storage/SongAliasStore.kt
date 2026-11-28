@@ -16,7 +16,6 @@ import org.json.JSONObject
  */
 internal object SongAliasStore {
     const val SOURCE_USER = "user"
-    const val SOURCE_CATALOGUE = "catalogue"
 
     data class Alias(
         val originalTitle: String,
@@ -28,7 +27,6 @@ internal object SongAliasStore {
         val confidence: Double,
         val confirmedAt: Long
     ) {
-        /** Native engine entry: the alias artist is also acceptable as a spelling of the artist. */
         fun toJson(): JSONObject = JSONObject()
             .put("original_title", originalTitle)
             .put("original_artist", originalArtist)
@@ -81,37 +79,6 @@ internal object SongAliasStore {
         readAlias(file(context, song))
     }
 
-    /** Saves (or replaces) the mapping for this recording and returns what was stored. */
-    fun save(context: Context, song: SongIdentity, alias: Alias): Alias = LyricsStorage.withStorageLock {
-        val target = file(context, song)
-        val dir = directory(context)
-        check(dir.isDirectory || dir.mkdirs()) { "Cannot create alias directory" }
-        val stream = target.startWrite()
-        try {
-            stream.write(alias.toJson().toString().toByteArray(Charsets.UTF_8))
-            target.finishWrite(stream)
-        } catch (error: Exception) {
-            target.failWrite(stream)
-            throw error
-        }
-        alias
-    }
-
-    /** Removes the mapping; returns true when a mapping existed. */
-    fun forget(context: Context, song: SongIdentity): Boolean = LyricsStorage.withStorageLock {
-        val target = file(context, song)
-        val existed = target.baseFile.exists() || File(target.baseFile.path + ".bak").exists()
-        target.delete()
-        existed
-    }
-
-    fun all(context: Context): List<Alias> = LyricsStorage.withStorageLock {
-        directory(context).listFiles { file -> file.isFile && file.name.endsWith(".json") }
-            ?.mapNotNull { stored -> readAlias(AtomicFile(stored)) }
-            ?: emptyList()
-    }
-
-    /** Payload accepted by `SongAliasNative.registerJson`. */
     fun toNativeJson(aliases: List<Alias>): String {
         val array = JSONArray()
         aliases.forEach { alias -> array.put(alias.toJson()) }

@@ -59,6 +59,11 @@ if (spicyClientKey.isNotEmpty() && !Regex("sl_pk_[A-Za-z0-9_-]+").matches(spicyC
 }
 
 val buildX8664 = providers.gradleProperty("airlyrics.buildX86_64").orNull == "true"
+// Keep the updater independent of signing so F-Droid can reproduce the GitHub APK.
+val appUpdateInstallerOverride = providers.gradleProperty("airlyrics.enableAppUpdateInstaller").orNull?.let { it == "true" }
+val appleLyricsAuditEnabled = providers.gradleProperty("airlyrics.enableAppleLyricsAudit").orNull == "true"
+fun appUpdateInstallerEnabled(buildType: String?) =
+    appUpdateInstallerOverride ?: false
 
 fun releaseSigningStoreFile(path: String) = file(path).takeIf { it.isAbsolute } ?: rootProject.file(path)
 
@@ -95,12 +100,13 @@ android {
     defaultConfig {
         applicationId = providers.gradleProperty("airlyrics.applicationId").orNull?.takeIf { it.isNotBlank() } ?: "com.andsi.airlyrics.inapplyrics"
         resValue("string", "app_name", "AirLyrics 测试版")
+        buildConfigField("boolean", "APP_UPDATE_INSTALLER_ENABLED", appUpdateInstallerEnabled(null).toString())
         buildConfigField("String", "SPICY_CLIENT_KEY", "\"$spicyClientKey\"")
         minSdk = 26
         //noinspection OldTargetApi
         targetSdk = 36
-        versionCode = 20
-        versionName = "1.2.8-lyricspage.1"
+        versionCode = 23
+        versionName = "1.2.11-lyricspage.1"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         ndk {
@@ -126,6 +132,7 @@ android {
 
     buildTypes {
         release {
+            buildConfigField("boolean", "APP_UPDATE_INSTALLER_ENABLED", appUpdateInstallerEnabled("release").toString())
             isMinifyEnabled = true
             isShrinkResources = true
             if (hasReleaseSigning) {
@@ -151,11 +158,7 @@ android {
 
     lint {
         disable += setOf(
-            // Keep targetSdk changes explicit: floating windows, foreground
-            // service behavior, notifications, and storage need device testing.
             "OldTargetApi",
-            // Release builds intentionally ship arm64 only. x86_64 Rust/OpenSSL
-            // cross-compilation is opt-in via -Pairlyrics.buildX86_64=true.
             "ChromeOsAbiSupport"
         )
     }
@@ -177,6 +180,18 @@ android {
     testOptions {
         unitTests {
             isIncludeAndroidResources = true
+            all { test ->
+                val reportSuffix = when {
+                    appleLyricsAuditEnabled -> "-apple-audit"
+                    appUpdateInstallerOverride == true -> "-updater-enabled"
+                    else -> null
+                }
+                if (reportSuffix != null) {
+                    val reportName = test.name + reportSuffix
+                    test.reports.html.outputLocation.set(layout.buildDirectory.dir("reports/tests/$reportName"))
+                    test.reports.junitXml.outputLocation.set(layout.buildDirectory.dir("test-results/$reportName"))
+                }
+            }
         }
     }
 
@@ -184,6 +199,21 @@ android {
         getByName("test") {
             resources.directories.add(rootProject.file("lyrics-core/testdata").path)
         }
+    }
+}
+
+androidComponents {
+    onVariants { variant ->
+        if (appUpdateInstallerEnabled(variant.buildType)) {
+            variant.sources.manifests.addStaticManifestFile("src/appUpdates/AndroidManifest.xml")
+        }
+    }
+}
+
+tasks.withType<Test>().configureEach {
+    maxHeapSize = "1g"
+    if (!appleLyricsAuditEnabled) {
+        exclude("com/andsi/airlyrics/lyrics/providers/AppleLyricsAuditTest.class")
     }
 }
 
@@ -334,10 +364,6 @@ tasks.register<Exec>("buildRustLyrics") {
 
     val rustAbiArgs = mutableListOf("-t", "arm64-v8a")
 
-    // x86_64 emulator builds pull OpenSSL through the NetEase Rust stack and are
-    // much more fragile when cross-compiling on Arch. The release APK only needs
-    // arm64-v8a for modern phones, so keep x86_64 opt-in instead of blocking
-    // normal device builds. Use -Pairlyrics.buildX86_64=true only when you need it.
     if (buildX8664) {
         rustAbiArgs += listOf("-t", "x86_64")
     }
@@ -379,3 +405,41 @@ val checkArchitecture = tasks.register<Exec>("checkArchitecture") {
     }
 }
 tasks.named("check") { dependsOn(checkArchitecture) }
+
+abstract class WriteLyricsBenchmarkClasspath : DefaultTask() {
+    @get:InputFiles
+    @get:PathSensitive(PathSensitivity.ABSOLUTE)
+    abstract val classpath: ConfigurableFileCollection
+
+    @get:OutputFile
+    abstract val outputFile: RegularFileProperty
+
+    @TaskAction
+    fun writeClasspath() {
+        val destination = outputFile.get().asFile
+        destination.parentFile.mkdirs()
+        destination.writeText(
+            groovy.json.JsonOutput.toJson(classpath.files.map { it.absolutePath }),
+            Charsets.UTF_8
+        )
+    }
+}
+
+val lyricsBenchmarkDependencies = providers.provider {
+    configurations.getByName("debugUnitTestRuntimeClasspath").incoming.artifactView {
+        componentFilter { component ->
+            component is ModuleComponentIdentifier &&
+                ((component.group == "org.json" && component.module == "json") ||
+                    (component.group == "org.jetbrains.kotlin" && component.module.startsWith("kotlin-stdlib")))
+        }
+    }.files
+}
+
+tasks.register<WriteLyricsBenchmarkClasspath>("writeLyricsBenchmarkClasspath") {
+    group = "verification"
+    description = "Export app classes and resolved JVM dependencies for the lyrics benchmark."
+    dependsOn("bundleDebugClassesToRuntimeJar")
+    classpath.from(providers.provider { tasks.named("bundleDebugClassesToRuntimeJar").get().outputs.files })
+    classpath.from(lyricsBenchmarkDependencies)
+    outputFile.set(layout.buildDirectory.file("lyrics-benchmark/classpath.json"))
+}

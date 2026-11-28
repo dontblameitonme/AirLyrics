@@ -4,12 +4,10 @@ import android.view.View
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
-import com.andsi.airlyrics.app.MainGraph
 import com.andsi.airlyrics.ui.refs.FloatingPageRefs
 import com.andsi.airlyrics.ui.navigation.Page
 import com.andsi.airlyrics.ui.widgets.WaterTabHighlightView
 
-/** View references owned by [MainGraph] for the handwritten main UI. */
 internal class MainActivityViewRefs {
     var contentContainer: FrameLayout? = null
     var feedbackAnchor: View? = null

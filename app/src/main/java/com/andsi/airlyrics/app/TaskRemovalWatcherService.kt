@@ -2,10 +2,7 @@ package com.andsi.airlyrics.app
 
 import android.app.Service
 import android.content.Intent
-import android.os.Handler
 import android.os.IBinder
-import android.os.Looper
-import android.os.Process
 import com.andsi.airlyrics.media.NotificationListenerDemand
 
 class TaskRemovalWatcherService : Service() {
@@ -19,8 +16,5 @@ class TaskRemovalWatcherService : Service() {
         super.onTaskRemoved(rootIntent)
         NotificationListenerDemand.releaseAllImmediate()
         stopSelf()
-        Handler(Looper.getMainLooper()).postDelayed({
-            Process.killProcess(Process.myPid())
-        }, 300L)
     }
 }

@@ -9,7 +9,6 @@ import com.andsi.airlyrics.design.tokens.AirUiTokens
 import kotlin.math.cos
 import kotlin.math.exp
 
-/** Keeps a player's entrance at the same progress when media callbacks rebuild the page. */
 internal class MediaPlayerEntranceMotion {
     private val settleEnd = 1.0 - exp(-5.5) * cos(6.0)
 
@@ -98,7 +97,6 @@ internal class MediaPlayerEntranceMotion {
     }
 
     private fun applyProgress(view: View, progress: Float, risePx: Float) {
-        // A short damped settle gives about 0.5% scale overshoot and 1 dp of lift.
         val spring = ((1.0 - exp(-5.5 * progress) * cos(6.0 * progress)) / settleEnd).toFloat()
         val scale = AirUiTokens.Motion.MediaPlayerEnterScale +
             (1f - AirUiTokens.Motion.MediaPlayerEnterScale) * spring

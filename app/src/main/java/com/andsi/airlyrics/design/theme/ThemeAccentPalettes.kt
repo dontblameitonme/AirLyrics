@@ -2,7 +2,6 @@ package com.andsi.airlyrics.design.theme
 
 import com.andsi.airlyrics.core.model.ThemeAccent
 
-/** Shared light/dark accent tones for UI surfaces and platform integrations. */
 internal object ThemeAccentPalettes {
     /** [seed] is required for [ThemeAccent.DYNAMIC] and [ThemeAccent.COVER]; null falls back to pink. */
     fun resolve(accent: ThemeAccent, isDark: Boolean, seed: Int? = null): ThemeAccentColors {

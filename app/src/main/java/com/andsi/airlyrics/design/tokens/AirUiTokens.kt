@@ -2,7 +2,6 @@
 
 package com.andsi.airlyrics.design.tokens
 
-/** Shared UI constants for the classic View-based screens and floating surface. */
 object AirUiTokens {
     object Space {
         const val Xxs = 2
@@ -63,15 +62,21 @@ object AirUiTokens {
         const val PageTitle = 22f
     }
 
+    object SettingsPanel {
+        const val SectionGap = 24
+        const val ControlGap = 12
+        const val OptionMinHeight = 52
+        const val SwitchMinHeight = 56
+        const val ColorSampleSize = 24
+    }
+
     object Motion {
         const val InputDialogFadeInMs = 160L
-        const val InputDialogExitMs = 140L
+        const val InputDialogExitMs = 200L
         const val InputDialogClosedScale = 0.94f
         const val InputDialogTravelDp = 12
-        // AndroidX SpringForce: medium stiffness, medium-bouncy entry, critically damped exit.
         const val InputDialogStiffness = 1500f
         const val InputDialogOpenDamping = 0.5f
-        const val InputDialogCloseDamping = 1f
         const val TextScrollDelayMs = 700L
         const val TextScrollEndHoldMs = 1000L
         const val TextScrollDpPerSecond = 24
@@ -80,6 +85,9 @@ object AirUiTokens {
         const val PulseUpMs = 80L
         const val PulseDownMs = 140L
         const val LayoutChangeMs = 170L
+        const val UndoControlMs = 280L
+        const val ColorSampleSlideMs = 712L
+        const val UndoArrowMs = 320L
         const val PageEnterMs = 230L
         const val PageExitMs = 120L
         const val PageEnterDelayMs = 18L
@@ -95,7 +103,10 @@ object AirUiTokens {
         const val FeedbackHoldMs = 900L
         const val SnackbarEnterMs = 360L
         const val SnackbarExitMs = 240L
-        const val ThemePickerExpandMs = 190L
+        const val ThemePickerExpandMs = 310L
+        const val ThemePickerCollapseMs = 240L
+        const val ThemePickerContentSwapMs = 150L
+        const val ThemeColorChangeMs = 450L
         const val LyricsSourceReorderMs = 250L
         const val MediaPlayerEnterMs = 400L
         const val MediaPlayerEnterScale = 0.94f
@@ -135,16 +146,14 @@ object AirUiTokens {
         const val ThemeButtonStyleGlyphHeight = 14
         const val ThemeAccentSwatchSize = 38
         const val ThemeAccentTouchSize = 48
-        const val ThemePickerSlideDistance = 8
         const val LyricsSourceButtonHeight = 48
         const val SettingsIconBubbleSize = 46
         const val FloatingTileIconSize = 40
-        const val ColorSwatchHeight = 42
         const val FloatingTileMinHeight = 112
         const val SettingTextLineHeightMultiplier = 1.5f
         const val SettingGap = 12
         const val SwatchMinWidth = 80
-        const val FloatingPanelMaxWidth = 360
+        const val FloatingPanelMaxWidth = 400
         const val BottomBarHeight = 86
         const val BottomTabLabelTextSp = 10
         const val BottomTabFloatingPadding = 62
@@ -160,12 +169,8 @@ object AirUiTokens {
         const val MediaDoneRefreshMs = 260L
         const val MediaRefreshingMs = 650L
         const val FastFadeMs = 90L
-        const val RestoreFadeMs = 180L
         const val LyricsFadeMs = 170L
-        const val LyricsSlideMs = 190L
-        const val LyricsScaleFadeMs = 180L
         const val LyricsSlideDistanceDp = 8
-        const val LyricsScaleStart = 0.96f
         const val TabOvershoot = 1.08f
         const val MediaDoneRotation = -2f
         const val MediaDoneScale = 1.018f

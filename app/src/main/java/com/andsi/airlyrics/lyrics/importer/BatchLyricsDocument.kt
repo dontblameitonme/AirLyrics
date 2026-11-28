@@ -19,7 +19,8 @@ internal data class BatchLyricsDocument(
     val metadata: List<String> = emptyList(),
     val title: String = "",
     val artist: String = "",
-    val targetKey: String = ""
+    val targetKey: String = "",
+    val isUntimed: Boolean = false
 ) {
     val matchInfo get() = BatchLyricsMatcher.Document(name, title, artist, targetKey)
 }
@@ -60,7 +61,6 @@ internal object BatchLyricsDocumentReader {
                 BatchLyricsDocument(name, lyrics.plainLrc, lyrics.wordByWordLines)
             }
             LyricsDocumentFormat.LRC -> {
-                // Do not silently downgrade malformed word timing to plain text.
                 val hasWordTags = WordByWordLrcParser.hasWordTiming(content)
                 if (hasWordTags) {
                     val words = (LyricsImportParsers.parseWordByWord(format, content) as? LyricsTextParseResult.Success)?.value
@@ -71,6 +71,11 @@ internal object BatchLyricsDocumentReader {
                         ?: return Result(name, failure = Failure.INVALID)
                     BatchLyricsDocument(name, plain)
                 }
+            }
+            LyricsDocumentFormat.TXT -> {
+                val plain = (LyricsImportParsers.parsePlain(format, text) as? LyricsTextParseResult.Success)?.value
+                    ?: return Result(name, failure = Failure.INVALID)
+                BatchLyricsDocument(name, plain, isUntimed = true)
             }
             LyricsDocumentFormat.UNKNOWN -> return Result(name, failure = Failure.INVALID)
         }

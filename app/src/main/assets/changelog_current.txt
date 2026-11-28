@@ -1,12 +1,17 @@
-v1.2.8 - 2026-11-03
+v1.2.11 - 2026-11-27
 
 Added
-- Search across lyric sources, preview results, and apply a match.
-- Add Apple Music lyrics with word timing and translations when available (sign-in required).
-- Import LDDC word-timed LRC; batch export, import, and delete saved lyrics.
+- Edit a song's lyrics all at once.
+- Copy lyrics or translations from search previews.
+- Blur the floating window background on supported devices.
+- Tap the version number in About for release notes and in-app updates.
 
 Improved
-- Easier lyric editing, album art and player icons, and smoother animations.
+- Import TTC fonts and use floating text as small as 4 sp.
+- Adjust narrow and wide layouts, lyrics search transitions, and floating settings.
+- Update the layout of the font and font color settings.
+- Reuse saved swatches across color settings.
+- Adjust Undo behavior and layout.
 
-Fixed
-- Improve lyric matching and saved-lyrics reliability.
+Changed
+- Remove two lyric transitions.

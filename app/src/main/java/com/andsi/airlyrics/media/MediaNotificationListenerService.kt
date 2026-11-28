@@ -58,11 +58,6 @@ class MediaNotificationListenerService : NotificationListenerService() {
         if (!NotificationListenerDemand.isNeeded()) {
             if (BuildConfig.DEBUG) Log.d(TAG, "No listener demand, unbinding")
             performStop()
-            handler.postDelayed({
-                if (!NotificationListenerDemand.isNeeded() && !connected) {
-                    android.os.Process.killProcess(android.os.Process.myPid())
-                }
-            }, 500L)
             return
         }
         mediaSessionObserver.start()

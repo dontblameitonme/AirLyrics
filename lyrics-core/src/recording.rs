@@ -29,7 +29,6 @@ impl VersionMarkers {
             || self.session
     }
 
-    /// Bit mask so two marker sets can be compared symmetrically.
     fn mask(self) -> u8 {
         (self.live as u8)
             | (self.remix as u8) << 1
@@ -106,8 +105,6 @@ fn contains_marker(lowered: &str, needle: &str) -> bool {
     false
 }
 
-/// True when the two metadata sets disagree about the recording version. A missing marker on
-/// either side is not a disagreement — absence of evidence is not evidence.
 pub(crate) fn version_conflict(left: &MatchMetadata<'_>, right: &MatchMetadata<'_>) -> bool {
     let left_text = format!("{} {}", left.title, left.album);
     let right_text = format!("{} {}", right.title, right.album);
@@ -118,7 +115,6 @@ pub(crate) fn version_conflict(left: &MatchMetadata<'_>, right: &MatchMetadata<'
     (left_markers.any() || right_markers.any()) && left_markers.mask() != right_markers.mask()
 }
 
-/// Duration evidence: identical recordings of the same master usually land within seconds.
 pub(crate) fn duration_close(
     left: Option<u64>,
     right: Option<u64>,

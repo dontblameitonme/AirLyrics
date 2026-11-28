@@ -9,12 +9,6 @@ import android.net.Uri
 import com.andsi.airlyrics.lyrics.WordByWordLine
 import java.util.concurrent.atomic.AtomicLong
 
-/**
- * Public facade for local lyric persistence.
- *
- * Keep external callers here, but keep implementation details in focused helpers:
- * paths, files, index matching, song identity, listing, editing, and word-by-word codecs.
- */
 object LyricsStorage {
     internal val processGeneration: String = java.util.UUID.randomUUID().toString()
     private val storageLock = ReentrantLock()
@@ -24,7 +18,6 @@ object LyricsStorage {
 
     internal fun isWaitingForStorage(thread: Thread): Boolean = storageLock.hasQueuedThread(thread)
 
-    /** Process-local signal used to reconcile visible UI after local lyrics mutations. */
     internal fun currentRevision(): Long = contentRevision.get()
 
     internal fun markContentChanged() {
@@ -103,7 +96,8 @@ object LyricsStorage {
         val source: String = SOURCE_LEGACY,
         val provider: String = "local",
         val hasPlainLyrics: Boolean = true,
-        val hasWordByWordLyrics: Boolean = false
+        val hasWordByWordLyrics: Boolean = false,
+        val isUntimed: Boolean = name.endsWith(".txt", ignoreCase = true)
     ) {
         val displayTitle: String
             get() = title.ifBlank { LyricsFileNaming.friendlyDisplayName(name) }
@@ -124,7 +118,9 @@ object LyricsStorage {
         val album: String = "",
         val matchedTitle: String = "",
         val matchedArtist: String = "",
-        val matchedDurationMs: Long = 0L
+        val matchedDurationMs: Long = 0L,
+        val isUntimed: Boolean = plainFileName.endsWith(".txt", ignoreCase = true),
+        val untimedTranslation: String? = null
     ) {
         val friendlyTitle: String
             get() = if (title.isNotBlank()) {
@@ -166,8 +162,15 @@ object LyricsStorage {
             val result = SpicyLyricsCache.forContext(context).read(item.indexKey.removePrefix(SpicyLyricsCache.PREFIX)) ?: return@withStorageLock null
             if (target == LocalLyricsEditTarget.WORD_BY_WORD) {
                 com.andsi.airlyrics.lyrics.parser.WordByWordLrcParser.wordByWordLinesToWordByWordLrc(result.wordByWordLines)
-            } else if (result.wordByWordLines.isEmpty()) result.plainLrc else null
+            } else if (result.wordByWordLines.isEmpty()) result.untimedLyrics?.text ?: result.plainLrc else null
         } else LocalLyricsEditor.readItemText(context, item, target)
+    }
+
+    internal fun untimedTranslation(context: Context, item: LocalLyricsItem): String? = withStorageLock {
+        if (!item.isUntimed) return@withStorageLock null
+        if (item.indexKey.startsWith(SpicyLyricsCache.PREFIX))
+            SpicyLyricsCache.forContext(context).read(item.indexKey.removePrefix(SpicyLyricsCache.PREFIX))?.untimedLyrics?.translatedText
+        else LyricsIndexStore.read(context).singleOrNull { it.key == item.indexKey }?.untimedTranslation
     }
 
     fun updatePlainLyricsItemTextWithResult(
@@ -176,27 +179,10 @@ object LyricsStorage {
         plainLrc: String
     ): LocalLyricsUpdateResult {
         if (item.indexKey.startsWith(SpicyLyricsCache.PREFIX)) return SpicyLyricsCache.forContext(context)
-            .edit(item.indexKey.removePrefix(SpicyLyricsCache.PREFIX), plainLrc, false)
+            .editPlain(item.indexKey.removePrefix(SpicyLyricsCache.PREFIX), plainLrc)
         return LocalLyricsEditor.updatePlainItemTextWithResult(context, item, plainLrc).also { result ->
             if (result.saved) markContentChanged()
         }
-    }
-
-    fun validateWordByWordLyricsItemText(wordByWordLrc: String): LocalLyricsUpdateResult {
-        return LocalLyricsEditor.validateWordByWordItemText(wordByWordLrc)
-    }
-
-    fun updateWordByWordLyricsItemTextWithResult(
-        context: Context,
-        item: LocalLyricsItem,
-        wordByWordLrc: String
-    ): LocalLyricsUpdateResult {
-        if (item.indexKey.startsWith(SpicyLyricsCache.PREFIX)) return SpicyLyricsCache.forContext(context)
-            .edit(item.indexKey.removePrefix(SpicyLyricsCache.PREFIX), wordByWordLrc, true)
-        return LocalLyricsEditor.updateWordByWordItemTextWithResult(context, item, wordByWordLrc)
-            .also { result ->
-                if (result.saved) markContentChanged()
-            }
     }
 
     fun saveLyricsDirUri(context: Context, uri: Uri) = withStorageLock {
@@ -216,10 +202,9 @@ object LyricsStorage {
         ManualLyricsSelectionStore.read(context, SongIdentity(title, artist, durationMs = duration))?.info
             ?: PlainLyricsStorageOps.getLocalPlainLyricsInfo(context, title, artist, duration)
             ?: SpicyLyricsCache.forContext(context).item(SpicyLyricsCache.key(title, artist, duration))
-                ?.let { LocalPlainLyricsInfo(it.title, it.artist, it.durationMs, it.name, it.source, it.provider, it.modifiedTimeMillis, it.indexKey, it.album) }
+                ?.let { LocalPlainLyricsInfo(it.title, it.artist, it.durationMs, it.name, it.source, it.provider, it.modifiedTimeMillis, it.indexKey, it.album, isUntimed = it.isUntimed) }
     }
 
-    /** Metadata for the same word upgrade chosen by the repository, without accessing the network. */
     fun preferredOnlineWordItem(context: Context, title: String, artist: String, duration: Long): LocalLyricsItem? = withStorageLock {
         if (ManualLyricsSelectionStore.read(context, SongIdentity(title, artist, durationMs = duration)) != null) return@withStorageLock null
         val local = PlainLyricsStorageOps.getLocalPlainLyricsInfo(context, title, artist, duration)
@@ -236,57 +221,6 @@ object LyricsStorage {
             ?: PlainLyricsStorageOps.readPlainLyrics(context, title, artist, duration)
             ?: SpicyLyricsCache.forContext(context).read(SpicyLyricsCache.key(title, artist, duration))?.plainLrc
     }
-
-    fun savePlainLyrics(
-        context: Context,
-        title: String,
-        artist: String,
-        duration: Long,
-        plainLrc: String,
-        album: String = "",
-        plainSource: String = SOURCE_DOWNLOADED,
-        plainProvider: String = "local",
-        overwrite: Boolean = true,
-        matchedTitle: String = "",
-        matchedArtist: String = "",
-        matchedDurationMs: Long = 0L
-    ): Boolean = withStorageLock {
-        if (plainProvider == "spicy") return@withStorageLock false
-        val saved = PlainLyricsStorageOps.savePlainLyrics(
-            context = context,
-            title = title,
-            artist = artist,
-            duration = duration,
-            plainLrc = plainLrc,
-            album = album,
-            plainSource = plainSource,
-            plainProvider = plainProvider,
-            overwrite = overwrite,
-            matchedTitle = matchedTitle,
-            matchedArtist = matchedArtist,
-            matchedDurationMs = matchedDurationMs
-        )
-        if (saved) markContentChanged()
-        saved
-    }
-
-    fun importPlainLyricsFromUri(
-        context: Context,
-        uri: Uri,
-        title: String,
-        artist: String,
-        duration: Long,
-        album: String = "",
-        overwrite: Boolean = true
-    ): Boolean = importPlainLyricsFromUriWithResult(
-        context = context,
-        uri = uri,
-        title = title,
-        artist = artist,
-        duration = duration,
-        album = album,
-        overwrite = overwrite
-    ) is ImportLyricsResult.Saved
 
     fun importPlainLyricsFromUriWithResult(
         context: Context,
@@ -329,35 +263,6 @@ object LyricsStorage {
             return@withStorageLock it.result.wordByWordLines
         }
         WordByWordLyricsStorageOps.readWordByWordLyrics(context, title, artist, duration)
-    }
-
-    fun saveWordByWordLyrics(
-        context: Context,
-        title: String,
-        artist: String,
-        duration: Long,
-        wordByWordLines: List<WordByWordLine>,
-        album: String = "",
-        wordByWordSource: String = SOURCE_DOWNLOADED,
-        wordByWordProvider: String = "local",
-        overwrite: Boolean = true,
-        metadataLines: List<String> = emptyList()
-    ): Boolean = withStorageLock {
-        if (wordByWordProvider == "spicy") return@withStorageLock false
-        val saved = WordByWordLyricsStorageOps.saveWordByWordLyrics(
-            context = context,
-            title = title,
-            artist = artist,
-            duration = duration,
-            wordByWordLines = wordByWordLines,
-            album = album,
-            wordByWordSource = wordByWordSource,
-            wordByWordProvider = wordByWordProvider,
-            overwrite = overwrite,
-            metadataLines = metadataLines
-        )
-        if (saved) markContentChanged()
-        saved
     }
 
     fun importWordByWordLyricsFromUriWithResult(
@@ -420,7 +325,6 @@ object LyricsStorage {
         }
     }
 
-    /** Stored resources, independent of playback selection and display settings. */
     data class DeletableLyrics(val plain: Boolean = false, val wordByWord: Boolean = false) {
         val all: Boolean get() = plain && wordByWord
     }
@@ -455,7 +359,6 @@ object LyricsStorage {
         val cached = (mode == DeleteMode.ALL || (payload != null && mode == cacheMode)) && cache.delete(key)
         val deleted = LocalLyricsDeleteOps.deleteLocalLyrics(context, title, artist, duration, mode) || cached
         if (deleted) {
-            // Reading invalidates only a selection whose underlying resource was removed.
             ManualLyricsSelectionStore.read(context, SongIdentity(title, artist, durationMs = duration))
             markContentChanged()
         }
@@ -500,10 +403,9 @@ object LyricsStorage {
         Thread({
             runCatching { pruneOnlineCache(app) }
         }, "AirLyrics-CacheCleanup").apply { isDaemon = true }.start()
-        val scheduler = app.getSystemService(android.app.job.JobScheduler::class.java)
-        val job = android.app.job.JobInfo.Builder(7301, android.content.ComponentName(app, SpicyCacheCleanupService::class.java))
-            .setPeriodic(24 * 60 * 60 * 1000L).build()
-        runCatching { scheduler?.schedule(job) }
+        runCatching {
+            app.getSystemService(android.app.job.JobScheduler::class.java)?.cancel(7301)
+        }
     }
 
 }

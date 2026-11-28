@@ -13,7 +13,6 @@ import com.andsi.airlyrics.design.tokens.AirUiTokens
 import com.andsi.airlyrics.ui.model.MainUiHost
 import java.lang.ref.WeakReference
 
-/** One user-started pass, reading overflowing lines in order without moving any layout. */
 internal class InlineTextScrollController(
     private val anchor: View,
     private val lines: List<InlineOverflowTextView>
@@ -112,7 +111,6 @@ internal class InlineTextScrollController(
             stop()
             return
         }
-        // Reading speed is independent of decorative press animations and system duration scales.
         val progress = ((SystemClock.uptimeMillis() - startTime).toFloat() / duration).coerceIn(0f, 1f)
         currentLine?.setReadingProgress(progress, distance)
         if (progress < 1f) anchor.postOnAnimation(frame)

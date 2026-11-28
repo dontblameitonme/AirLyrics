@@ -218,7 +218,6 @@ struct ScoredApiTrack {
     match_score: MatchScore,
     confident_early_match: bool,
     duration_delta_ms: u64,
-    /// True when only a confirmed alias could establish this candidate.
     alias_used: bool,
     decision: crate::confidence::Decision,
 }
@@ -238,7 +237,6 @@ enum SearchCandidateRejection {
     Instrumental,
     NoUsableLyrics,
     Title,
-    /// Passed the title gate but not the confidence policy: not enough independent evidence.
     LowConfidence,
 }
 
@@ -479,8 +477,6 @@ async fn fetch_with_fallback_backend_traced<B: LrclibBackend>(
                         request_count,
                     ),
                 );
-                // Exact endpoint failures keep their classification and do not trigger an
-                // unconditional retry cascade.
                 return Err(error);
             }
         };
@@ -880,10 +876,15 @@ fn map_api_track(track: ApiTrack, query: &LookupQuery) -> Result<NativeResult, L
         ));
     }
 
-    let lrc = track
-        .synced_lyrics
-        .and_then(normalize_usable_lrc)
-        .ok_or_else(|| LrclibError::not_found("LRCLIB returned no usable synced lyrics"))?;
+    let lrc = track.synced_lyrics.and_then(normalize_usable_lrc);
+    let untimed = if lrc.is_none() {
+        track.plain_lyrics.filter(|text| !text.trim().is_empty())
+    } else {
+        None
+    };
+    if lrc.is_none() && untimed.is_none() {
+        return Err(LrclibError::not_found("LRCLIB returned no usable lyrics"));
+    }
     let title = track
         .track_name
         .and_then(|value| non_empty(normalize_query_part(&value)))
@@ -909,9 +910,10 @@ fn map_api_track(track: ApiTrack, query: &LookupQuery) -> Result<NativeResult, L
         artist,
         album,
         duration_ms,
-        lrc: Some(lrc.clone()),
+        lrc: lrc.clone(),
         translated_lrc: None,
-        merged_lrc: Some(lrc),
+        merged_lrc: lrc,
+        untimed_text: untimed,
         error_type: None,
         error: None,
     })
@@ -1063,11 +1065,15 @@ fn score_track_with_reason(
         return Err(SearchCandidateRejection::Instrumental);
     }
 
-    let lrc = track
-        .synced_lyrics
-        .take()
-        .and_then(normalize_usable_lrc)
-        .ok_or(SearchCandidateRejection::NoUsableLyrics)?;
+    let lrc = track.synced_lyrics.take().and_then(normalize_usable_lrc);
+    if lrc.is_none()
+        && track
+            .plain_lyrics
+            .as_ref()
+            .is_none_or(|text| text.trim().is_empty())
+    {
+        return Err(SearchCandidateRejection::NoUsableLyrics);
+    }
     let candidate_duration_ms = track.duration.and_then(duration_seconds_to_ms);
     let candidate_metadata = MatchMetadata {
         title: track.track_name.as_deref().unwrap_or_default(),
@@ -1077,37 +1083,23 @@ fn score_track_with_reason(
     };
     let Some(assessment) = crate::confidence::assess(query.match_metadata(), candidate_metadata)
     else {
-        // Distinguish "not even the same song" from "same song, not enough evidence".
-        let Some(title_score) = score_candidate(query.match_metadata(), candidate_metadata) else {
-            return Err(SearchCandidateRejection::Title);
-        };
-        crate::review::park(
-            &crate::review::query_key(&query.title, &query.artist, query.duration_ms),
-            crate::review::ParkedCandidate {
-                title: candidate_metadata.title.to_owned(),
-                artist: candidate_metadata.artist.to_owned(),
-                album: candidate_metadata.album.to_owned(),
-                duration_ms: candidate_duration_ms,
-                provider: "lrclib",
-                score: title_score.total,
-                reason: crate::confidence::rejection_reason(
-                    query.match_metadata(),
-                    candidate_metadata,
-                ),
-                alias_hit: crate::aliases::lookup(&query.title, &query.artist).is_some(),
+        return Err(
+            if score_candidate(query.match_metadata(), candidate_metadata).is_some() {
+                SearchCandidateRejection::LowConfidence
+            } else {
+                SearchCandidateRejection::Title
             },
         );
-        return Err(SearchCandidateRejection::LowConfidence);
     };
     let match_score = assessment.score;
-    let confident_early_match = is_confident_early_match(&match_score);
+    let confident_early_match = lrc.is_some() && is_confident_early_match(&match_score);
     let track_duration_ms = track.duration.and_then(duration_seconds_to_ms);
     let duration_delta_ms = query
         .duration_ms
         .zip(track_duration_ms)
         .map(|(query_duration_ms, track_duration_ms)| query_duration_ms.abs_diff(track_duration_ms))
         .unwrap_or(u64::MAX);
-    track.synced_lyrics = Some(lrc);
+    track.synced_lyrics = lrc;
 
     Ok(ScoredApiTrack {
         track,
@@ -1120,12 +1112,12 @@ fn score_track_with_reason(
 }
 
 fn compare_scored_tracks(left: &ScoredApiTrack, right: &ScoredApiTrack) -> Ordering {
-    left.match_score
-        .total
-        .total_cmp(&right.match_score.total)
-        // Prefer the closest duration when metadata scores are identical.
+    left.track
+        .synced_lyrics
+        .is_some()
+        .cmp(&right.track.synced_lyrics.is_some())
+        .then_with(|| left.match_score.total.total_cmp(&right.match_score.total))
         .then_with(|| right.duration_delta_ms.cmp(&left.duration_delta_ms))
-        // Make duplicate search results deterministic.
         .then_with(|| right.track.id.cmp(&left.track.id))
 }
 
@@ -1509,7 +1501,6 @@ mod tests {
             result.is_err(),
             "the only candidate carries no corroborating evidence, so the lookup reports a miss"
         );
-        // The rejected candidate did not stop the broader rounds from running.
         assert_eq!(backend.search_calls.lock().unwrap().len(), 2);
     }
 
@@ -1546,7 +1537,7 @@ mod tests {
     }
 
     #[test]
-    fn plain_only_response_is_not_found() {
+    fn plain_only_response_is_explicitly_untimed() {
         let body = r#"{
             "id": 42,
             "instrumental": false,
@@ -1554,9 +1545,9 @@ mod tests {
             "syncedLyrics": null
         }"#;
 
-        let error = response_error(body);
-
-        assert_eq!(error.error_type(), "NotFound");
+        let result = map_api_response(body, &query()).unwrap();
+        assert_eq!(result.untimed_text.as_deref(), Some("Only plain lyrics"));
+        assert!(result.lrc.is_none());
     }
 
     #[test]
@@ -1663,43 +1654,23 @@ mod tests {
     }
 
     #[test]
-    fn review_candidates_are_parked_and_not_used_as_lyrics() {
-        let _guard = crate::review::test_lock();
-        crate::review::clear();
-        let query = query();
+    fn a_title_only_match_with_wrong_recording_details_is_rejected() {
         let track = usable_search_track(50, "Contract Song", "Unrelated Performer", "", 500.0);
 
-        assert!(
-            score_search_track(track, &query).is_none(),
-            "a title-only candidate must not be used as lyrics"
-        );
-
-        let parsed: serde_json::Value =
-            serde_json::from_str(&crate::review::take_json()).expect("parked payload");
-        let candidates = parsed["candidates"].as_array().expect("candidates");
-        assert_eq!(candidates.len(), 1);
-        assert_eq!(candidates[0]["title"], serde_json::json!("Contract Song"));
-        assert_eq!(candidates[0]["provider"], serde_json::json!("lrclib"));
-        assert_eq!(candidates[0]["reason"], serde_json::json!("weak_evidence"));
+        assert!(matches!(
+            score_track_with_reason(track, &query()),
+            Err(SearchCandidateRejection::LowConfidence)
+        ));
     }
 
     #[test]
-    fn a_live_variant_is_parked_with_a_version_conflict_reason() {
-        let _guard = crate::review::test_lock();
-        crate::review::clear();
-        let query = query();
+    fn a_live_variant_is_rejected_for_the_studio_recording() {
         let track = usable_search_track(51, "Contract Song (Live)", "Contract Artist", "", 123.5);
 
-        assert!(score_search_track(track, &query).is_none());
-
-        let parsed: serde_json::Value =
-            serde_json::from_str(&crate::review::take_json()).expect("parked payload");
-        let candidates = parsed["candidates"].as_array().expect("candidates");
-        assert_eq!(candidates.len(), 1);
-        assert_eq!(
-            candidates[0]["reason"],
-            serde_json::json!("version_conflict")
-        );
+        assert!(matches!(
+            score_track_with_reason(track, &query()),
+            Err(SearchCandidateRejection::LowConfidence)
+        ));
     }
 
     #[tokio::test]
@@ -1744,7 +1715,6 @@ mod tests {
         let backend = FakeLrclibBackend::new(
             [Ok(None)],
             [
-                // The alias keywords are searched first and reach the Chinese release.
                 Ok(vec![usable_search_track(
                     41,
                     "电台情歌",
@@ -2168,9 +2138,15 @@ fn manual_track_content(
         ));
     }
     let Some(lrc) = v.synced_lyrics.and_then(normalize_usable_lrc) else {
-        return Ok(crate::manual::unavailable(
-            crate::manual::UnavailableReason::NoTimeline,
-        ));
+        return Ok(
+            if let Some(text) = v.plain_lyrics.filter(|text| !text.trim().is_empty()) {
+                let mut result = t.lyrics("lrclib-rust", String::new(), None);
+                result["untimed_text"] = serde_json::Value::String(text);
+                result
+            } else {
+                crate::manual::unavailable(crate::manual::UnavailableReason::NoTimeline)
+            },
+        );
     };
     Ok(t.lyrics("lrclib-rust", lrc, None))
 }
@@ -2189,7 +2165,6 @@ mod manual_tests {
             score: 0.0,
         };
         for (body, reason) in [
-            (r#"{"id":1,"plainLyrics":"Untimed lyrics"}"#, "no_timeline"),
             (r#"{"id":1,"syncedLyrics":"untimed"}"#, "no_timeline"),
             (r#"{"id":1,"syncedLyrics":"[00:01.00]"}"#, "no_timeline"),
         ] {
@@ -2206,7 +2181,6 @@ mod manual_tests {
             manual_track_content(v, &t).unwrap_err().error_type(),
             "ParseError"
         );
-        // Captured from LRCLIB search; its exact-ID endpoint was unavailable during this audit.
         let live: ApiTrack = serde_json::from_str(include_str!(
             "../testdata/lrclib-merry-christmas-mr-lawrence-instrumental.json"
         ))

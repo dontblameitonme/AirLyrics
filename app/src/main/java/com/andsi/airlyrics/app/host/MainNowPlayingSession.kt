@@ -15,6 +15,7 @@ import com.andsi.airlyrics.core.model.SongIdentity
 import com.andsi.airlyrics.core.model.displayText
 import com.andsi.airlyrics.i18n.lyrics.localizedLyricsLookupMessage
 import com.andsi.airlyrics.lyrics.LyricsChangedBroadcast
+import com.andsi.airlyrics.lyrics.LyricsChangeKind
 import com.andsi.airlyrics.lyrics.LyricsLookupCancellationToken
 import com.andsi.airlyrics.lyrics.LyricsLookupException
 import com.andsi.airlyrics.lyrics.LyricsRepository
@@ -97,6 +98,7 @@ internal class MainNowPlayingSession(
     private val lyricsChangedReceiver = object : BroadcastReceiver() {
         override fun onReceive(receiverContext: Context, intent: Intent) {
             val change = LyricsChangedBroadcast.readChange(intent) ?: return
+            if (change.kind == LyricsChangeKind.LIBRARY_CHANGED) return
             val current = song ?: return
             if (change.target?.let { !current.isSameSong(it) } == true) return
             NowPlayingLyricsHub.invalidate(current)
@@ -256,14 +258,7 @@ internal class MainNowPlayingSession(
                 artist = identity.artist,
                 album = identity.album,
                 durationMs = identity.durationMs,
-                cancellationToken = token,
-                onInterimResult = { interim ->
-                    handler.post {
-                        if (!token.isCancellationRequested && song?.isSameSong(identity) == true) {
-                            NowPlayingLyricsHub.publish(identity, interim)
-                        }
-                    }
-                }
+                cancellationToken = token
             )
         }
         if (token.isCancellationRequested || song?.isSameSong(identity) != true) return
@@ -307,6 +302,24 @@ internal class MainNowPlayingSession(
                 payload == null -> NowPlayingLyricsUi.Message(context.getString(R.string.ui_lyrics_not_found))
                 payload.access?.isExpired() == true ->
                     NowPlayingLyricsUi.Message(context.getString(R.string.ui_lyrics_expired))
+                payload.untimedLyrics != null -> {
+                    val untimed = payload.untimedLyrics
+                    val originalLines = untimed.text.lines().map { it.trim() }.filter { it.isNotEmpty() }
+                    val translatedLines = untimed.translatedText?.lines()?.map { it.trim() }?.filter { it.isNotEmpty() }.orEmpty()
+                    val lines = when {
+                        originalLines.isEmpty() -> translatedLines.map { NowPlayingLineUi(-1L, it) }
+                        translatedLines.size == originalLines.size -> originalLines.mapIndexed { index, text ->
+                            NowPlayingLineUi(-1L, text, translatedLines[index])
+                        }
+                        else -> originalLines.map { NowPlayingLineUi(-1L, it) } +
+                            translatedLines.map { NowPlayingLineUi(-1L, it) }
+                    }
+                    if (lines.isEmpty()) {
+                        NowPlayingLyricsUi.Message(context.getString(R.string.ui_parsed_lyrics_are_empty))
+                    } else {
+                        NowPlayingLyricsUi.Lines(lines, payload.access?.attribution?.displayText())
+                    }
+                }
                 else -> {
                     val lines = LrcParser.parseWithTranslation(payload.plainLrc, payload.translatedLrc)
                         .filterNot { it.isMetadata }

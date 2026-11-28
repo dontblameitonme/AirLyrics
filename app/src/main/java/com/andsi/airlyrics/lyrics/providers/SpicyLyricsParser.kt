@@ -7,7 +7,6 @@ import org.json.JSONObject
 import java.util.Locale
 import kotlin.math.roundToLong
 
-/** Parses one response into a single coherent line/word payload; never merges other sources. */
 internal object SpicyLyricsParser {
     const val RETENTION_MS = 30L * 24 * 60 * 60 * 1000
 
@@ -24,14 +23,22 @@ internal object SpicyLyricsParser {
         require(response.getInt("Status") == 200)
         require(body.getString("id") == track.getString("id"))
         val type = body.getString("Type")
-        if (type !in setOf("Syllable", "Line")) return null
+        if (type !in setOf("Syllable", "Line", "Static")) return null
         val lines = mutableListOf<WordByWordLine>()
         val plain = mutableListOf<Pair<Long, String>>()
         val translated = mutableListOf<Pair<Long, String>>()
         val duration = track.optLong("duration_ms")
-        val content = body.getJSONArray("Content")
+        val textLines = mutableListOf<String>()
+        val textTranslations = mutableListOf<String>()
+        val content = if (type == "Static") body.optJSONArray("Lines") ?: body.getJSONArray("Content")
+            else body.getJSONArray("Content")
         for (i in 0 until content.length()) {
             val line = content.getJSONObject(i)
+            if (type == "Static") {
+                textLines += line.getString("Text")
+                textTranslations += line.optString("TranslatedText")
+                continue
+            }
             if (line.optString("Type") != "Vocal") continue
             if (type == "Syllable") {
                 val voices = mutableListOf(line.getJSONObject("Lead"))
@@ -49,8 +56,8 @@ internal object SpicyLyricsParser {
                         val text = s.getString("Text")
                         require(text.isNotBlank() && b > a && a >= start - 50 && b <= end + 50)
                         require(segments.lastOrNull()?.startMs?.let { a >= it } != false)
-                        // IsPartOfWord describes whether this syllable continues into the next.
-                        val suffix = if (j < syllables.length() - 1 && !s.optBoolean("IsPartOfWord")) " " else ""
+                        val endsWordBeforeNextSyllable = j < syllables.length() - 1 && !s.optBoolean("IsPartOfWord")
+                        val suffix = if (endsWordBeforeNextSyllable) " " else ""
                         segments += WordByWordSegment(text + suffix, a, b)
                     }
                     require(segments.isNotEmpty())
@@ -67,7 +74,7 @@ internal object SpicyLyricsParser {
                 line.optString("TranslatedText").takeIf { it.isNotBlank() }?.let { translated += start to it }
             }
         }
-        if (plain.isEmpty()) return null
+        if (plain.isEmpty() && textLines.all { it.isBlank() } && textTranslations.all { it.isBlank() }) return null
         val provider = when (body.optString("source")) {
             "spicy_lyrics" -> "Spicy Lyrics"
             "apple_music" -> "Apple Music"
@@ -87,7 +94,9 @@ internal object SpicyLyricsParser {
         return LyricsProviderResult("spicy", "Spicy Lyrics", lrc(plain),
             translated.takeIf { it.isNotEmpty() }?.let(::lrc), lines.sortedBy { it.startMs },
             track.optString("title"), track.optString("artist"), track.optString("album"), duration,
-            LyricsAccess(fetchedAt, fetchedAt + RETENTION_MS, cacheKey, LyricsAttribution(provider, credits)))
+            LyricsAccess(fetchedAt, fetchedAt + RETENTION_MS, cacheKey, LyricsAttribution(provider, credits)),
+            untimedLyrics = if (type == "Static") UntimedLyrics(textLines.joinToString("\n"),
+                textTranslations.takeIf { it.any(String::isNotBlank) }?.joinToString("\n")) else null)
     }
 
     private fun time(json: JSONObject, key: String): Long {

@@ -135,13 +135,15 @@ internal class LyricsStageView(context: Context) : View(context) {
 
     /** Called once per frame with the current lyrics-time position. */
     fun updatePosition(lyricsPositionMs: Long) {
-        if (laidOut.isEmpty()) return
+        if (laidOut.isEmpty() || isUntimed()) return
         val index = activeLineIndex(lines, lyricsPositionMs)
         if (index != activeIndex) {
             activeIndex = index
         }
         invalidate()
     }
+
+    private fun isUntimed(): Boolean = lines.firstOrNull()?.startMs == -1L
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
@@ -174,15 +176,16 @@ internal class LyricsStageView(context: Context) : View(context) {
         }
         if (laidOut.isEmpty()) return
 
-        advanceScroll()
+        val untimed = isUntimed()
+        if (!untimed) advanceScroll()
         val activeCenter = laidOut.getOrNull(activeIndex)?.let { it.top + it.height / 2f }
         for ((index, item) in laidOut.withIndex()) {
             val top = item.top - scrollY
             if (top + item.height < -lineGap || top > height + lineGap) continue
 
-            val isActive = index == activeIndex
+            val isActive = untimed || index == activeIndex
             val distance = activeCenter?.let { abs((item.top + item.height / 2f) - it) / max(height, 1) } ?: 0.5f
-            val alpha = if (isActive) 255 else (150 - distance * 160).toInt().coerceIn(40, 120)
+            val alpha = if (untimed) 230 else if (isActive) 255 else (150 - distance * 160).toInt().coerceIn(40, 120)
             val scale = if (isActive) 1f else INACTIVE_SCALE
 
             canvas.save()
@@ -207,7 +210,7 @@ internal class LyricsStageView(context: Context) : View(context) {
                 canvas.restore()
             }
         }
-        if (isFollowing() && abs(scrollY - targetScrollFor(max(activeIndex, 0))) > 0.5f) {
+        if (!untimed && isFollowing() && abs(scrollY - targetScrollFor(max(activeIndex, 0))) > 0.5f) {
             postInvalidateOnAnimation()
         }
     }

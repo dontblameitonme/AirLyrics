@@ -11,6 +11,7 @@ import android.graphics.Color
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.SystemClock
 import androidx.core.content.ContextCompat
 import com.andsi.airlyrics.R
 import com.andsi.airlyrics.core.color.AirColorUtils
@@ -28,7 +29,9 @@ import com.andsi.airlyrics.lyrics.LyricsProviderResult
 import com.andsi.airlyrics.lyrics.LyricsRepository
 import com.andsi.airlyrics.media.CurrentMediaBroadcast
 import com.andsi.airlyrics.media.NotificationListenerDemand
+import com.andsi.airlyrics.media.displayText
 import com.andsi.airlyrics.media.MediaSourceStore
+import com.andsi.airlyrics.media.PlaybackClock
 import com.andsi.airlyrics.media.model.CurrentMediaInfo
 import com.andsi.airlyrics.settings.store.AppSettingsStore
 import com.andsi.airlyrics.settings.store.FloatingLyricsStyleStore
@@ -49,8 +52,10 @@ open class FloatingLyricsService : Service() {
 
     internal fun isWindowControllerReady(): Boolean = ::windowController.isInitialized
 
+    internal val playbackClock = PlaybackClock(SystemClock::uptimeMillis)
     internal val renderer = FloatingLyricsRenderer(
         textViewProvider = { lyricsView },
+        playbackClock = playbackClock,
         contentModeProvider = { LyricsSettingsStore.getContentDisplayMode(this) },
         scriptPreferenceProvider = { LyricsSettingsStore.getScriptPreference(this) },
         lineModeProvider = { LyricsSettingsStore.getLineDisplayMode(this) },
@@ -64,7 +69,9 @@ open class FloatingLyricsService : Service() {
                 Color.alpha(style.textColor)
             )
         },
-        noTranslationTextProvider = { getString(R.string.ui_no_translation_for_this_lyric) }
+        noTranslationTextProvider = { getString(R.string.ui_no_translation_for_this_lyric) },
+        durationMsProvider = { currentMedia.durationMs },
+        glowStyleProvider = { FloatingLyricsStyleStore.getGlowStyle(this) }
     )
     internal val syncHandler = Handler(Looper.getMainLooper())
     internal val lyricsLookupRunner: LyricsLookupRunner by lazy(LazyThreadSafetyMode.NONE) {
@@ -89,13 +96,14 @@ open class FloatingLyricsService : Service() {
             durationMs = media.durationMs,
             spotifyTrackId = media.spotifyTrackId,
             cancellationToken = cancellationToken,
-            onInterimResult = { interim ->
+            onOnlineLookup = {
                 syncHandler.post {
-                    if (!cancellationToken.isCancellationRequested && activeLyricsLookupRequestKey?.value == cancellationToken.requestKey) {
-                        applyLyricsResult(Result.success(interim), media)
-                    }
+                    if (cancellationToken.isCancellationRequested ||
+                        (activeLyricsLookupRequestKey?.value != cancellationToken.requestKey)
+                    ) return@post
+                    renderer.show { getString(R.string.ui_searching_online_again) + "\n" + media.displayText }
                 }
-            }
+            },
         )
     }
 
@@ -106,9 +114,7 @@ open class FloatingLyricsService : Service() {
     internal var automaticOnlineLookupSuppressedSong: SongIdentity? = null
     internal var activeLyricsLookupRequestKey: LyricsLookupRequestKey? = null
     internal var selectedSourcePackage: String? = null
-    internal val activeAutoHideReasons: MutableSet<AutoHideReason> = mutableSetOf()
-    internal var lyricsAvailability = LyricsAvailability.UNKNOWN
-    internal var lyricsAvailabilityKey: PlaybackLyricsKey? = null
+    internal val autoHideState = FloatingAutoHideState(SystemClock::uptimeMillis)
     internal var autoHiddenForDisplayScope = false
     internal var displayScopeBlockReason: DisplayScopeBlockReason? = null
     internal var displayScopeVisiblePackages: Set<String> = emptySet()
@@ -116,10 +122,6 @@ open class FloatingLyricsService : Service() {
     internal var displayScopeVisibilitySnapshotAvailable = false
     internal var displayScopeObservationActive = false
     internal var displayScopeMonitor: DisplayScopeMonitor? = null
-    internal var pauseAutoHideSuppressedByUser = false
-    internal var lyricsUnavailableAutoHideSuppressedKey: PlaybackLyricsKey? = null
-    internal var pauseAutoHidePending = false
-    internal var unavailableLyricsAutoHidePending = false
     internal var mediaRestoreAttempt = 0
     internal val mediaSnapshotGate = MediaSnapshotGate()
 
@@ -128,9 +130,7 @@ open class FloatingLyricsService : Service() {
             if (!shouldSyncLyrics()) return
 
             renderer.tick()
-            if (shouldSyncLyrics()) {
-                syncHandler.postDelayed(this, lyricsSyncIntervalMs())
-            }
+            scheduleNextLyricsSync()
         }
     }
 
@@ -138,21 +138,13 @@ open class FloatingLyricsService : Service() {
         restoreCurrentMediaOrRetry()
     }
 
-    internal val pauseAutoHideRunnable = Runnable {
-        applyScheduledPauseAutoHide()
+    internal val autoHideRunnable = Runnable {
+        reevaluateAutoHide()
     }
 
-    internal val unavailableLyricsAutoHideRunnable = Runnable {
-        applyScheduledUnavailableLyricsAutoHide()
-    }
-
-    internal val currentMediaRefreshRunnable = object : Runnable {
-        override fun run() {
-            refreshSelectedCurrentMediaInfo()
-            if (shouldObserveSelectedMedia()) {
-                syncHandler.postDelayed(this, CURRENT_MEDIA_REFRESH_INTERVAL_MS)
-            }
-        }
+    internal val currentMediaRefreshRunnable = Runnable {
+        refreshSelectedCurrentMediaInfo()
+        scheduleSelectedCurrentMediaInfoRefresh()
     }
 
     private val mediaReceiver = object : BroadcastReceiver() {
@@ -234,7 +226,7 @@ open class FloatingLyricsService : Service() {
             refreshQuickControls(getString(R.string.ui_overlay_update_failed))
         }
 
-        return START_STICKY
+        return START_NOT_STICKY
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
@@ -245,9 +237,6 @@ open class FloatingLyricsService : Service() {
         stopForeground(STOP_FOREGROUND_REMOVE)
         NotificationListenerDemand.releaseAllImmediate()
         stopSelf()
-        Handler(Looper.getMainLooper()).postDelayed({
-            android.os.Process.killProcess(android.os.Process.myPid())
-        }, 300L)
     }
 
     private fun registerMediaReceiver() {
@@ -291,7 +280,7 @@ open class FloatingLyricsService : Service() {
         if (feedbackDelegate.isInitialized()) feedback.dismiss()
         stopLyricsSync()
         renderer.clear()
-        cancelPendingAutoHide()
+        clearAutoHideVisibilityState()
         syncHandler.removeCallbacks(mediaRestoreRunnable)
         stopSelectedMediaObservation()
         displayScopeMonitor?.close()
@@ -306,7 +295,8 @@ open class FloatingLyricsService : Service() {
         }
         broadcastWindowVisibility(false)
         NotificationListenerDemand.release(
-            NotificationListenerDemand.Reason.FLOATING_SERVICE
+            NotificationListenerDemand.Reason.FLOATING_SERVICE,
+            immediate = true
         )
         super.onDestroy()
     }

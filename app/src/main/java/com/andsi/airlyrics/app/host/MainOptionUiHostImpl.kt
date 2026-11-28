@@ -6,10 +6,13 @@ import com.andsi.airlyrics.ui.components.airTonalButtonStyle
 import com.andsi.airlyrics.ui.components.styleAirTonalButton
 import com.andsi.airlyrics.R
 import android.graphics.Typeface
+import android.view.View
+import android.view.accessibility.AccessibilityNodeInfo
 import android.view.Gravity
 import android.widget.LinearLayout
 import android.widget.TextView
 import com.andsi.airlyrics.ui.components.enableSoftPressFeedback
+import com.andsi.airlyrics.ui.components.OptionSelectionMotion
 import com.andsi.airlyrics.ui.components.playTinyPulse
 import com.andsi.airlyrics.ui.components.setAirStartIcon
 import com.andsi.airlyrics.ui.model.KeyedOptionItem
@@ -17,29 +20,42 @@ import com.andsi.airlyrics.ui.model.MainUiHost
 import com.andsi.airlyrics.ui.model.OptionItem
 import com.andsi.airlyrics.design.tokens.AirUiTokens
 
-internal fun MainUiHost.optionGridImpl(items: List<OptionItem>): LinearLayout {
-    return optionButtonGridImpl(items.map { item -> optionButton(item) })
-}
-
-internal fun MainUiHost.optionButtonGridImpl(buttons: List<TextView>): LinearLayout {
-    return AdaptiveGridLayout(this, AirUiTokens.Layout.OptionColumns, dp(AirUiTokens.Space.Lg * 2), dp(AirUiTokens.Space.Xxl)).apply {
-        setPadding(0, dp(AirUiTokens.Space.Xxl), 0, 0)
-        buttons.forEach { addView(it) }
-    }
-}
-
 internal fun MainUiHost.liveOptionGridImpl(items: List<KeyedOptionItem>): LinearLayout {
-    val buttons = mutableListOf<Pair<KeyedOptionItem, TextView>>()
+    val buttons = mutableListOf<Pair<KeyedOptionItem, OptionSelectionMotion>>()
     items.forEach { item ->
         val button = optionButton(OptionItem(item.title, item.selected) {
             item.action()
-            buttons.forEach { (option, view) ->
-                applyOptionButtonState(view, option.title, option.key == item.key)
+            buttons.forEach { (option, selection) ->
+                selection.select(option.key == item.key)
             }
-        })
-        buttons.add(item to button)
+        }).apply {
+            item.typeface?.let { typeface = it }
+            minimumHeight = dp(AirUiTokens.SettingsPanel.OptionMinHeight)
+            setPaddingRelative(
+                dp(AirUiTokens.SettingsPanel.ControlGap), dp(AirUiTokens.Space.ControlV),
+                dp(AirUiTokens.SettingsPanel.ControlGap), dp(AirUiTokens.Space.ControlV)
+            )
+            isFocusable = true
+            isFocusableInTouchMode = false
+            accessibilityDelegate = object : View.AccessibilityDelegate() {
+                @Suppress("DEPRECATION") // Boolean checked state also supports Android 8–16.
+                override fun onInitializeAccessibilityNodeInfo(host: View, info: AccessibilityNodeInfo) {
+                    super.onInitializeAccessibilityNodeInfo(host, info)
+                    info.className = "android.widget.RadioButton"
+                    info.isCheckable = true
+                    info.isChecked = host.isSelected
+                }
+            }
+        }
+        buttons.add(item to OptionSelectionMotion(this, button, item.selected))
     }
-    return optionButtonGridImpl(buttons.map { it.second })
+    return AdaptiveGridLayout(
+        this, AirUiTokens.Layout.OptionColumns,
+        dp(AirUiTokens.SettingsPanel.ControlGap), dp(AirUiTokens.SettingsPanel.ControlGap)
+    ).apply {
+        buttons.forEach { addView(it.second.view) }
+        setPadding(0, 0, 0, dp(AirUiTokens.Space.Sm))
+    }
 }
 
 internal fun MainUiHost.optionButtonImpl(item: OptionItem): TextView {

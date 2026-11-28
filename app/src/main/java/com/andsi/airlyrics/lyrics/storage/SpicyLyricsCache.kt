@@ -3,6 +3,7 @@ package com.andsi.airlyrics.lyrics.storage
 import android.content.Context
 import android.util.AtomicFile
 import com.andsi.airlyrics.lyrics.LyricsProviderResult
+import com.andsi.airlyrics.lyrics.WordLyricsDocument
 import com.andsi.airlyrics.lyrics.parser.LrcParser
 import com.andsi.airlyrics.lyrics.parser.WordByWordLrcParser
 import com.andsi.airlyrics.lyrics.providers.SpicyLyricsParser
@@ -39,13 +40,19 @@ internal class SpicyLyricsCache(private val directory: File, private val clock: 
     }
     private fun result(key: String, doc: JSONObject): LyricsProviderResult? {
         val original = SpicyLyricsParser.parse(doc.getString("raw"), key, doc.getLong("fetchedAt")) ?: return null
+        if (original.isUntimed) {
+            val text = if (doc.has("textEdit")) doc.getString("textEdit") else original.untimedLyrics!!.text
+            return original.copy(untimedLyrics = original.untimedLyrics!!.copy(text = text))
+        }
         val edit = doc.optString("edit")
-        if (edit.isBlank()) return original
+        if (edit.isBlank() && !doc.has("wordEdit")) return original
         return if (original.wordByWordLines.isNotEmpty()) {
             val words = doc.optString("wordEdit").takeIf { it.isNotEmpty() }
                 ?.let(WordByWordLyricsJsonCodec::parseWordByWordLinesJson)
                 ?: WordByWordLrcParser.parseImport(edit).wordByWordLines
-            original.copy(plainLrc = WordByWordLrcParser.wordByWordLinesToPlainLrc(words.filterNot { it.isBackground }), translatedLrc = null, wordByWordLines = words)
+            original.copy(plainLrc = WordByWordLrcParser.wordByWordLinesToPlainLrc(words.filterNot { it.isBackground }),
+                translatedLrc = if (doc.has("translatedEdit")) doc.optString("translatedEdit").takeIf { it.isNotEmpty() } else original.translatedLrc,
+                wordByWordLines = words)
         } else original.copy(plainLrc = edit, translatedLrc = null)
     }
     fun read(key: String): LyricsProviderResult? = synchronized(lock) {
@@ -59,14 +66,14 @@ internal class SpicyLyricsCache(private val directory: File, private val clock: 
             }?.let { result(key, it) }
         }.getOrNull()
     }
-    /** Lookup caches are mode-specific; the saved document remains bound to the original song. */
     fun readForSearch(key: String, searchKey: String): LyricsProviderResult? = synchronized(lock) {
         runCatching {
             document(key)?.takeIf { it.optString("searchKey", key) == searchKey }?.let { result(key, it) }
         }.getOrNull()
     }
     fun save(key: String, title: String, artist: String, album: String, duration: Long, raw: String, searchKey: String = key, fetchedAtMs: Long = clock()): LyricsProviderResult? = synchronized(lock) {
-        val parsed = SpicyLyricsParser.parse(raw, key, fetchedAtMs) ?: return null
+        val parsed = SpicyLyricsParser.parse(raw, key, fetchedAtMs)
+            ?.takeIf { it.access?.isExpired(clock()) == false } ?: return null
         val doc = JSONObject().put("raw", raw).put("fetchedAt", fetchedAtMs).put("updatedAt", fetchedAtMs)
             .put("title", title).put("artist", artist).put("album", album).put("duration", duration).put("searchKey", searchKey)
         write(key, doc)
@@ -77,53 +84,69 @@ internal class SpicyLyricsCache(private val directory: File, private val clock: 
     }
 
     internal fun restore(key: String, bytes: ByteArray?) = synchronized(lock) {
-        if (bytes == null) AtomicFile(file(key)).delete()
-        else write(key, JSONObject(String(bytes, Charsets.UTF_8)))
+        val atomic = AtomicFile(file(key))
+        if (bytes == null) {
+            atomic.delete()
+            check(!atomic.baseFile.exists() && !File(atomic.baseFile.path + ".bak").exists()) { "Cache delete failed" }
+        } else write(key, bytes)
     }
 
     private fun write(key: String, document: JSONObject) {
+        write(key, document.toString().toByteArray(Charsets.UTF_8))
+    }
+
+    private fun write(key: String, bytes: ByteArray) {
         check(directory.isDirectory || directory.mkdirs())
         val atomic = AtomicFile(file(key))
         val stream = atomic.startWrite()
-        try { stream.write(document.toString().toByteArray()); atomic.finishWrite(stream) }
-        catch (e: Exception) { atomic.failWrite(stream); throw e }
+        try {
+            stream.write(bytes)
+            atomic.finishWrite(stream)
+        } catch (error: Exception) {
+            atomic.failWrite(stream)
+            throw error
+        }
+        check(atomic.readFully().contentEquals(bytes)) { "Cache write failed" }
+    }
+
+    private fun writeEdit(key: String, document: JSONObject) {
+        write(key, document)
         LyricsStorage.markContentChanged()
     }
-    fun edit(key: String, text: String, word: Boolean): LyricsStorage.LocalLyricsUpdateResult = synchronized(lock) {
-        val doc = document(key) ?: return@synchronized LyricsStorage.LocalLyricsUpdateResult(false)
-        val payload = result(key, doc) ?: return@synchronized LyricsStorage.LocalLyricsUpdateResult(false)
-        if (word != payload.wordByWordLines.isNotEmpty()) return@synchronized LyricsStorage.LocalLyricsUpdateResult(false)
-        val validation = if (word) {
-            val v = WordByWordLrcParser.validateForStorage(text)
-            LyricsStorage.LocalLyricsUpdateResult(v.isValid, v.invalidLineNumbers)
-        } else {
-            val v = LrcParser.validateForStorage(text)
-            LyricsStorage.LocalLyricsUpdateResult(v.isValid, v.invalidLineNumbers)
-        }
-        if (!validation.saved) return@synchronized validation
-        val currentText = if (word) WordByWordLrcParser.wordByWordLinesToWordByWordLrc(payload.wordByWordLines) else payload.plainLrc
-        if (text == currentText) return@synchronized validation
-        if (word) {
-            val baseline = WordByWordLrcParser.parse(currentText)
-            val edited = WordByWordLrcParser.parse(text).mapIndexed { i, line ->
-                val before = baseline.getOrNull(i)
-                val precise = payload.wordByWordLines.getOrNull(i)
-                if (before == null || precise == null || before.segments.size != line.segments.size) line
-                else line.copy(
-                    isBackground = precise.isBackground,
-                    startMs = if (line.startMs == before.startMs) precise.startMs else line.startMs,
-                    endMs = if (line.segments.map { it.startMs } == before.segments.map { it.startMs }) precise.endMs else line.endMs,
-                    segments = line.segments.mapIndexed { j, segment ->
-                        if (segment.startMs == before.segments[j].startMs) precise.segments[j].copy(text = segment.text) else segment
-                    }
-                )
+
+    fun editPlain(key: String, text: String): LyricsStorage.LocalLyricsUpdateResult = synchronized(lock) {
+        val doc = document(key) ?: return@synchronized LyricsStorage.LocalLyricsUpdateResult(saved = false)
+        val payload = result(key, doc) ?: return@synchronized LyricsStorage.LocalLyricsUpdateResult(saved = false)
+        val untimed = payload.untimedLyrics
+        if (untimed != null) {
+            if (text.isBlank() && untimed.translatedText.isNullOrBlank()) {
+                return@synchronized LyricsStorage.LocalLyricsUpdateResult(saved = false)
             }
-            doc.put("wordEdit", WordByWordLyricsJsonCodec.wordByWordLinesToJson(edited))
+            if (text != untimed.text) {
+                writeEdit(key, doc.put("textEdit", text).put("updatedAt", clock()))
+            }
+            return@synchronized LyricsStorage.LocalLyricsUpdateResult(saved = true)
         }
-        // fetchedAt is immutable, even for edits. The original response (including marks) survives intact.
-        write(key, doc.put("edit", text).put("updatedAt", clock()))
-        validation
+        if (payload.wordByWordLines.isNotEmpty()) return@synchronized LyricsStorage.LocalLyricsUpdateResult(saved = false)
+        val validation = LrcParser.validateForStorage(text)
+        if (validation.isValid && text != payload.plainLrc) {
+            writeEdit(key, doc.put("edit", text).put("updatedAt", clock()))
+        }
+        LyricsStorage.LocalLyricsUpdateResult(saved = validation.isValid, invalidLineNumbers = validation.invalidLineNumbers)
     }
+
+    fun editWords(key: String, edited: WordLyricsDocument): LyricsStorage.LocalLyricsUpdateResult = synchronized(lock) {
+        val doc = document(key) ?: return@synchronized LyricsStorage.LocalLyricsUpdateResult(false)
+        val original = result(key, doc) ?: return@synchronized LyricsStorage.LocalLyricsUpdateResult(false)
+        if (original.wordByWordLines.isEmpty() || edited.lines.isEmpty() || edited.invalidLines().isNotEmpty())
+            return@synchronized LyricsStorage.LocalLyricsUpdateResult(false, edited.invalidLines())
+        if (original.wordByWordLines == edited.lines && original.translatedLrc == edited.translatedLrc)
+            return@synchronized LyricsStorage.LocalLyricsUpdateResult(true)
+        writeEdit(key, doc.put("wordEdit", edited.serialize()).put("edit", edited.originalLrc)
+            .put("translatedEdit", edited.translatedLrc.orEmpty()).put("updatedAt", clock()))
+        LyricsStorage.LocalLyricsUpdateResult(true)
+    }
+
     fun delete(key: String): Boolean = synchronized(lock) {
         val existed = file(key).exists()
         AtomicFile(file(key)).delete()
@@ -136,7 +159,7 @@ internal class SpicyLyricsCache(private val directory: File, private val clock: 
             val payload = result(key, doc) ?: return@synchronized null
             LyricsStorage.LocalLyricsItem(PREFIX + key, doc.getLong("updatedAt"), file(key).length(), doc.getString("title"),
                 doc.getString("artist"), doc.optString("album"), doc.getLong("duration"), PREFIX + key,
-                LyricsStorage.SOURCE_PROVIDER_CACHE, "spicy", true, payload.wordByWordLines.isNotEmpty())
+                LyricsStorage.SOURCE_PROVIDER_CACHE, "spicy", true, payload.wordByWordLines.isNotEmpty(), payload.isUntimed)
         }.getOrNull()
     }
     fun list(): List<LyricsStorage.LocalLyricsItem> = synchronized(lock) {

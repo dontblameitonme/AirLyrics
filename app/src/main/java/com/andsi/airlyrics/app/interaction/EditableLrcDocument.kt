@@ -1,24 +1,51 @@
 package com.andsi.airlyrics.app.interaction
 
 import com.andsi.airlyrics.lyrics.parser.LrcParser
+import com.andsi.airlyrics.lyrics.WordByWordLine
+import com.andsi.airlyrics.lyrics.WordLyricsDocument
 
-/** A lossless draft view of physical LRC rows. Only simple timed rows are rewritten. */
 internal class EditableLrcDocument private constructor(
     val rows: MutableList<Row>,
-    private val lineBreak: String
+    private val lineBreak: String,
+    private var wordDocument: WordLyricsDocument? = null
 ) {
     internal class Row(
         var raw: String,
         var ending: String,
         var timestamp: String?,
-        var lyric: String
+        var lyric: String,
+        var wordLine: WordByWordLine? = null
     ) {
         val isTimed: Boolean get() = timestamp != null
         val isVisible: Boolean get() = isTimed || raw.isNotBlank()
     }
 
-    fun serialize(): String = buildString {
-        rows.forEach { append(it.raw); append(it.ending) }
+    val isWordByWord: Boolean get() = wordDocument != null
+
+    fun serialize(): String = wordDocument?.copy(lines = rows.mapNotNull { it.wordLine })?.serialize()
+        ?: buildString { rows.forEach { append(it.raw); append(it.ending) } }
+
+    fun updateWord(row: Row, line: WordByWordLine) {
+        val previous = row.wordLine
+        val translations = wordDocument?.translatedLrc
+        if (previous != null && !previous.isBackground && previous.startMs != line.startMs && translations != null) {
+            val track = from(translations)
+            val keepPreviousTime = rows.any {
+                it !== row && it.wordLine?.let { other -> !other.isBackground && other.startMs == previous.startMs } == true
+            }
+            val tag = "[${WordLyricsDocument.time(line.startMs)}]"
+            track.rows.filter {
+                it.timestamp?.removeSurrounding("[", "]")?.let(WordLyricsDocument::parseTime) == previous.startMs
+            }.forEach { translation ->
+                val index = track.rows.indexOf(translation)
+                if (keepPreviousTime) track.insertAfter(index, tag, translation.lyric)
+                else track.update(index, tag, translation.lyric)
+            }
+            wordDocument = wordDocument?.copy(translatedLrc = track.serialize())
+        }
+        row.wordLine = line
+        row.timestamp = "[${WordLyricsDocument.time(line.startMs)}]"
+        row.lyric = line.text
     }
 
     fun update(index: Int, timestamp: String, lyric: String) {
@@ -43,8 +70,8 @@ internal class EditableLrcDocument private constructor(
 
     fun removeAt(index: Int) {
         val removed = rows.removeAt(index)
-        // A final row without a line break owns the document's lack of a trailing break.
-        if (index == rows.size && removed.ending.isEmpty()) rows.lastOrNull()?.ending = ""
+        val removedLastRow = index == rows.size
+        if (removedLastRow && removed.ending.isEmpty()) rows.lastOrNull()?.ending = ""
     }
 
     companion object {
@@ -64,7 +91,13 @@ internal class EditableLrcDocument private constructor(
             return EditableLrcDocument(rows, preferredBreak)
         }
 
-        /** Keep the user's precision and separator; use the parser to check actual time bounds. */
+        fun fromWords(text: String): EditableLrcDocument {
+            val document = WordLyricsDocument.parse(text)
+            return EditableLrcDocument(document.lines.map { line ->
+                Row("", "", "[${WordLyricsDocument.time(line.startMs)}]", line.text, line)
+            }.toMutableList(), "\n", document)
+        }
+
         fun normalizedTimestamp(input: String): String? {
             val tag = timeTagInput(input)
             return tag.takeIf { LrcParser.validateTimeTag(it) == LrcParser.TimeTagValidation.VALID }
@@ -75,7 +108,6 @@ internal class EditableLrcDocument private constructor(
             return if (value.startsWith('[') || value.endsWith(']')) value else "[$value]"
         }
 
-        /** A multiline field maps to the inline translation form accepted by the existing parser. */
         fun normalizedLyric(input: String): String {
             val lines = input.replace("\r\n", "\n").replace('\r', '\n')
             if ('\n' !in lines) return input

@@ -11,6 +11,8 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ListView
 import androidx.core.graphics.ColorUtils
+import androidx.core.view.ViewCompat
+import androidx.core.view.accessibility.AccessibilityNodeInfoCompat.AccessibilityActionCompat
 import androidx.core.view.isVisible
 import com.andsi.airlyrics.R
 import com.andsi.airlyrics.design.tokens.AirUiTokens
@@ -23,7 +25,6 @@ import kotlin.math.roundToInt
 
 internal fun LocalLyricsUiItem.selectionKey() = indexKey.ifBlank { "root:$name" }
 
-/** Views are bounded by the viewport; selection and expansion belong to song keys. */
 internal class SavedLyricsListAdapter(
     private val host: MainUiHost,
     private val selecting: () -> Boolean,
@@ -71,10 +72,15 @@ internal class SavedLyricsListAdapter(
     private inner class Holder(initial: LocalLyricsUiItem) {
         var item = initial
         private var openedKey = initial.selectionKey()
-        val row = host.localLyricsRow(initial, onLyricsChanged = { changed(it, openedKey) }, onClickIntercept = {
+        val row = (host.localLyricsRow(initial, onLyricsChanged = { changed(it, openedKey) }, onClickIntercept = {
             openedKey = item.selectionKey()
             if (selecting()) { toggle(item); true } else false
-        }) as LocalLyricsRowView
+        }) as LocalLyricsRowView).apply {
+            ViewCompat.replaceAccessibilityAction(this, AccessibilityActionCompat.ACTION_LONG_CLICK, null) { _, _ ->
+                toggle(item)
+                true
+            }
+        }
         val checkbox = CheckBox(host).apply {
             buttonTintList = ColorStateList.valueOf(host.colorAccent)
             minimumWidth = host.dp(AirUiTokens.Layout.IconTouchSize)
@@ -89,7 +95,6 @@ internal class SavedLyricsListAdapter(
         val wrapper = LinearLayout(host).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            // Padding belongs to the wrapper so the card's bottom border stays inside its bounds.
             setPadding(0, host.dp(AirUiTokens.Space.Xxl), 0, 0)
             addView(slot, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT))
             addView(row, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))

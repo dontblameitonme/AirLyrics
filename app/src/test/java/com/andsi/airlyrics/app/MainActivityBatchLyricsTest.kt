@@ -1,9 +1,15 @@
 package com.andsi.airlyrics.app
 
+import com.andsi.airlyrics.testutil.seedPlainLyrics
 import android.content.Context
 import android.animation.ValueAnimator
+import android.graphics.Rect
 import android.net.Uri
+import android.os.SystemClock
+import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
+import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.FrameLayout
 import android.widget.EditText
 import android.widget.CheckBox
@@ -18,6 +24,7 @@ import com.andsi.airlyrics.lyrics.storage.LyricsStorage
 import com.andsi.airlyrics.testutil.awaitUiCondition
 import com.andsi.airlyrics.testutil.descendants
 import com.andsi.airlyrics.testutil.resetLyricsStorage
+import com.andsi.airlyrics.ui.pages.settings.SavedLyricsDragSelectionLayout
 import com.andsi.airlyrics.ui.pages.settings.SavedLyricsSelectionIconView
 import com.andsi.airlyrics.ui.pages.settings.SavedLyricsSelectionPanel
 import com.andsi.airlyrics.ui.navigation.Page
@@ -47,7 +54,7 @@ class MainActivityBatchLyricsTest {
         context = ApplicationProvider.getApplicationContext()
         resetLyricsStorage(context)
         for (title in listOf("One", "Two")) {
-            assertTrue(LyricsStorage.savePlainLyrics(context, title, "Artist", 180_000, "[00:01.00]old $title"))
+            assertTrue(seedPlainLyrics(context, title, "Artist", 180_000, "[00:01.00]old $title"))
         }
     }
 
@@ -78,6 +85,46 @@ class MainActivityBatchLyricsTest {
         assertFits()
     }
 
+    @Test fun longPressSelectsTheHeldLyricBeforeRelease() {
+        val activity = launch()
+        val host = activity.graph.uiHost
+        val root = descendants(activity.window.decorView).filterIsInstance<SavedLyricsDragSelectionLayout>().single()
+        val row = rows(activity).last()
+        val visibleBounds = Rect()
+        assertTrue(row.getLocalVisibleRect(visibleBounds))
+        val rowLocation = IntArray(2).also(row::getLocationOnScreen)
+        val rootLocation = IntArray(2).also(root::getLocationOnScreen)
+        val x = (visibleBounds.centerX() + rowLocation[0] - rootLocation[0]).toFloat()
+        val y = (visibleBounds.centerY() + rowLocation[1] - rootLocation[1]).toFloat()
+        val downTime = SystemClock.uptimeMillis()
+        fun dispatchTouch(action: Int) {
+            val event = MotionEvent.obtain(downTime, SystemClock.uptimeMillis(), action, x, y, 0)
+            root.dispatchTouchEvent(event)
+            event.recycle()
+        }
+
+        dispatchTouch(MotionEvent.ACTION_DOWN)
+        assertNull(host.interactions.read("savedLyricsSelection"))
+        ShadowLooper.idleMainLooper(ViewConfiguration.getLongPressTimeout().toLong(), TimeUnit.MILLISECONDS)
+        assertTrue(row.isSelected)
+        assertEquals(1, checkboxes(activity).count { it.isChecked })
+
+        dispatchTouch(MotionEvent.ACTION_UP)
+        ShadowLooper.idleMainLooper()
+        assertTrue(row.isSelected)
+        assertEquals(1, checkboxes(activity).count { it.isChecked })
+        assertNull(host.editorSession.state.value)
+    }
+
+    @Test fun accessibilityLongClickSelectsTheFocusedLyric() {
+        val activity = launch()
+        val row = rows(activity).first()
+
+        assertTrue(row.performAccessibilityAction(AccessibilityNodeInfo.ACTION_LONG_CLICK, null))
+        assertTrue(row.isSelected)
+        assertEquals(1, checkboxes(activity).count { it.isChecked })
+    }
+
     @Test fun selectionButtonSurvivesRecreationAndBackExitsSelection() {
         val activity = launch()
         assertFalse(rows(activity).first().isLongClickable)
@@ -92,7 +139,6 @@ class MainActivityBatchLyricsTest {
         assertEquals(2, checkboxes(activity).size)
         controller!!.recreate()
         val recreated = controller!!.get()
-        // The recycled list should restore its visible rows beneath the floating toolbar.
         awaitUiCondition { checkboxes(recreated).isNotEmpty() }
         assertEquals(1, recreated.graph.uiHost.interactions.read("savedLyricsSelection")
             ?.getStringArrayList("keys")?.size)
@@ -113,7 +159,6 @@ class MainActivityBatchLyricsTest {
         clickAction(R.string.ui_multi_select)
         clickAction(R.string.ui_search)
         descendants(activity.window.decorView).filterIsInstance<EditText>().single().setText("One")
-        // Select all must use the current query even before the delayed filter runs.
         descendants(activity.window.decorView).filterIsInstance<TextView>().single {
             it.text == activity.getString(R.string.ui_select_all)
         }.performClick()
@@ -128,7 +173,6 @@ class MainActivityBatchLyricsTest {
         selectionButton(R.string.ui_batch_deselect_all).performClick()
         assertEquals(0, checkboxes(activity).count { it.isChecked })
         selectionButton(R.string.ui_select_all).performClick()
-        // Deselecting another search result must preserve the hidden selection.
         descendants(activity.window.decorView).filterIsInstance<EditText>().single().setText("Two")
         ShadowLooper.idleMainLooper(400L, TimeUnit.MILLISECONDS)
         selectionButton(R.string.ui_select_all).performClick()
@@ -326,7 +370,7 @@ class MainActivityBatchLyricsTest {
         val session = recreated.graph.uiHost.batchLyricsSession
         assertEquals(BatchLyricsStage.DELETE, session.state.value?.stage)
         clickDialogButton(recreated.getString(R.string.ui_delete))
-        session.confirm() // Repeated taps must not start a second operation.
+        session.confirm()
         awaitUiCondition { session.state.value?.stage == BatchLyricsStage.FINISHED }
         assertEquals(1, session.state.value!!.completed)
         assertEquals(listOf("Two"), LyricsStorage.listAllLyrics(context).map { it.title })
@@ -365,7 +409,6 @@ class MainActivityBatchLyricsTest {
         session.filesSelected(listOf(Uri.fromFile(source)))
         awaitUiCondition { dialogTexts().any { it.text == activity.getString(R.string.ui_batch_replace) } }
         val preview = ShadowDialog.getLatestDialog()
-        // Dialog.cancel() is the platform path used by back and outside-touch cancellation.
         preview.cancel()
         awaitUiCondition { session.state.value == null }
         ShadowLooper.idleMainLooper()
@@ -411,7 +454,7 @@ class MainActivityBatchLyricsTest {
 
     @Test fun recycledListRestoresScrollAndSelectAllIncludesOffscreenSearchResults() {
         repeat(60) { index ->
-            assertTrue(LyricsStorage.savePlainLyrics(context, "Extra $index", "Artist", 180_000, "[00:01.00]test"))
+            assertTrue(seedPlainLyrics(context, "Extra $index", "Artist", 180_000, "[00:01.00]test"))
         }
         val activity = launch()
         val list = descendants(activity.window.decorView).filterIsInstance<ListView>().single()

@@ -5,7 +5,6 @@ import com.andsi.airlyrics.lyrics.NowPlayingLyricsHub
 import com.andsi.airlyrics.core.model.LyricsSearchMode
 import com.andsi.airlyrics.lyrics.LyricsSearchCoordinator
 import com.andsi.airlyrics.core.model.SongIdentity
-import android.net.Uri
 import android.os.SystemClock
 import com.andsi.airlyrics.R
 import com.andsi.airlyrics.i18n.lyrics.localizedLyricsLookupMessage
@@ -13,7 +12,6 @@ import com.andsi.airlyrics.lyrics.LyricsChange
 import com.andsi.airlyrics.lyrics.LyricsChangeKind
 import com.andsi.airlyrics.lyrics.LyricsLookupException
 import com.andsi.airlyrics.lyrics.LyricsProviderResult
-import com.andsi.airlyrics.lyrics.storage.LyricsStorage
 import com.andsi.airlyrics.media.displayText
 import com.andsi.airlyrics.media.model.CurrentMediaInfo
 import com.andsi.airlyrics.media.toSongIdentity
@@ -29,7 +27,12 @@ internal fun FloatingLyricsService.startLyricsSync() {
     if (!shouldSyncLyrics()) return
 
     renderer.refresh()
-    syncHandler.postDelayed(syncRunnable, lyricsSyncIntervalMs())
+    scheduleNextLyricsSync()
+}
+
+internal fun FloatingLyricsService.scheduleNextLyricsSync() {
+    syncHandler.removeCallbacks(syncRunnable)
+    if (shouldSyncLyrics()) syncHandler.postDelayed(syncRunnable, lyricsSyncIntervalMs())
 }
 
 internal fun FloatingLyricsService.stopLyricsSync() {
@@ -37,12 +40,13 @@ internal fun FloatingLyricsService.stopLyricsSync() {
 }
 
 internal fun FloatingLyricsService.lyricsSyncIntervalMs(): Long {
-    return if (renderer.isWordByWordActive()) 40L else 300L
+    return renderer.nextSyncDelayMs(if (renderer.isWordByWordActive()) 40L else 300L)
 }
 
 internal fun FloatingLyricsService.applyLyricsOffset(offsetMs: Long) {
     if (renderer.setLyricsOffset(offsetMs)) {
         renderer.refresh()
+        scheduleNextLyricsSync()
     }
 }
 
@@ -71,6 +75,7 @@ internal fun FloatingLyricsService.handleLyricsChanged(change: LyricsChange) {
 
     val currentSong = currentMedia.toSongIdentity()
     automaticOnlineLookupSuppressedSong = when (change.kind) {
+        LyricsChangeKind.LIBRARY_CHANGED -> return
         LyricsChangeKind.DELETED -> currentSong
         LyricsChangeKind.UPDATED -> automaticOnlineLookupSuppressedSong
             ?.takeUnless(currentSong::isSameSong)
@@ -84,8 +89,6 @@ internal fun FloatingLyricsService.clearLyricsState(message: () -> String) {
     automaticOnlineLookupSuppressedSong = null
     activeLyricsLookupRequestKey = null
     lyricsLookupRunner.cancelActive()
-    currentMedia = CurrentMediaInfo.Empty
-    renderer.setLyricsOffset(0L)
     renderer.clear()
     renderer.show(message)
     resetLyricsAvailability()
@@ -115,20 +118,7 @@ internal fun FloatingLyricsService.loadLyricsForSong(
 
     lyricsLookupRunner.submit(
         requestKey = lookupRequestKey.value,
-        lookup = { token ->
-            token.onSearchModeChanged = { mode ->
-                syncHandler.post {
-                    if (!token.isCancellationRequested && activeLyricsLookupRequestKey == lookupRequestKey) {
-                        renderer.show {
-                            getString(if (mode == LyricsSearchMode.International)
-                                R.string.ui_searching_international_title else R.string.ui_searching_online_again) +
-                                "\n" + media.displayText
-                        }
-                    }
-                }
-            }
-            lookupLyricsForMedia(media, lookupSettings, token)
-        },
+        lookup = { token -> lookupLyricsForMedia(media, lookupSettings, token) },
         callback = { completedLookupRequestKey, result ->
             if (activeLyricsLookupRequestKey == LyricsLookupRequestKey(completedLookupRequestKey)) {
                 activeLyricsLookupRequestKey = null
@@ -143,6 +133,11 @@ internal fun FloatingLyricsService.applyLyricsResult(
     media: CurrentMediaInfo
 ) {
     val lyricsResult = result.getOrNull()
+    if (lyricsResult?.isUntimed == true) {
+        showUntimedLyricsStatus(media, lyricsResult.access)
+        NowPlayingLyricsHub.publish(media.toSongIdentity(), lyricsResult)
+        return
+    }
     val plainLrc = lyricsResult?.plainLrc
     renderer.setLyricsAccess(lyricsResult?.access)
 
@@ -160,6 +155,7 @@ internal fun FloatingLyricsService.applyLyricsResult(
             markLyricsUnavailable(media.playbackLyricsKey())
         }
         NowPlayingLyricsHub.publish(media.toSongIdentity(), lyricsResult)
+        scheduleNextLyricsSync()
         return
     }
 
@@ -168,6 +164,17 @@ internal fun FloatingLyricsService.applyLyricsResult(
     renderer.show { failureText }
     markLyricsUnavailable(media.playbackLyricsKey())
     NowPlayingLyricsHub.markUnavailable(media.toSongIdentity(), failureText)
+}
+
+private fun FloatingLyricsService.showUntimedLyricsStatus(
+    media: CurrentMediaInfo,
+    access: com.andsi.airlyrics.lyrics.LyricsAccess? = null
+) {
+    stopLyricsSync()
+    renderer.clear()
+    renderer.setLyricsAccess(access)
+    renderer.show { "${media.displayText}\n${getString(R.string.ui_untimed_lyrics_unavailable)}" }
+    markLyricsUnavailable(media.playbackLyricsKey())
 }
 
 internal fun FloatingLyricsService.lookupFailureText(error: Throwable?, media: CurrentMediaInfo): String {
@@ -186,62 +193,6 @@ internal fun FloatingLyricsService.notFoundText(media: CurrentMediaInfo): String
         "${getString(R.string.ui_using_local_lyrics_only)}\n${media.displayText}\n${getString(R.string.ui_local_file_not_found)}"
     } else {
         "${media.displayText}\n${getString(R.string.ui_lyrics_not_found)}"
-    }
-}
-
-internal fun FloatingLyricsService.importPlainLyrics(uri: Uri, overwrite: Boolean) {
-    lyricsLookupRunner.cancelActive()
-    activeLyricsLookupRequestKey = null
-    val media = currentMedia
-
-    if (media.title.isBlank()) {
-        renderer.show { getString(R.string.ui_no_song_for_lyrics_binding) }
-        return
-    }
-
-    val imported = LyricsStorage.importPlainLyricsFromUri(
-        context = this,
-        uri = uri,
-        title = media.title,
-        artist = media.artist,
-        duration = media.durationMs,
-        album = media.album,
-        overwrite = overwrite
-    )
-
-    if (!imported) {
-        renderer.show { getString(R.string.ui_lyrics_import_failed) }
-        return
-    }
-
-    val localPlainLrc = LyricsStorage.readPlainLyrics(
-        context = this,
-        title = media.title,
-        artist = media.artist,
-        duration = media.durationMs
-    )
-
-    if (localPlainLrc != null) {
-        NowPlayingLyricsHub.publish(
-            media.toSongIdentity(),
-            LyricsProviderResult(plainProviderId = "local", plainProviderName = "local", plainLrc = localPlainLrc)
-        )
-        renderer.setLyricsAccess(null)
-        automaticOnlineLookupSuppressedSong = null
-        lastPlaybackLyricsKey = media.playbackLyricsKey()
-        activeLyricsLookupRequestKey = null
-        renderer.setLyricsOffset(LyricsOffsetStore.getOffsetMs(this, media.toSongIdentity()))
-        val availability = renderer.parseAndShow(
-            plainLrc = localPlainLrc,
-            emptyText = { getString(R.string.ui_lyrics_import_empty_error) }
-        )
-        if (availability == ParsedLyricsAvailability.AVAILABLE) {
-            markLyricsAvailable(media.playbackLyricsKey())
-        } else {
-            markLyricsUnavailable(media.playbackLyricsKey())
-        }
-    } else {
-        renderer.show { getString(R.string.ui_lyrics_import_failed) }
     }
 }
 

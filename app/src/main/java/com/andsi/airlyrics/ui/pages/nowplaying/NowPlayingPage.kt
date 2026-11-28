@@ -90,7 +90,7 @@ private class NowPlayingPageView(
                 setTextColor(scheme.onSurface)
                 setFooterColor(scheme.outline)
                 showTranslation = host.nowPlayingTranslationVisible()
-                onLineTapped = { line -> session?.seekToLyricLine(line.startMs) }
+                onLineTapped = { line -> if (line.startMs >= 0L) session?.seekToLyricLine(line.startMs) }
             }, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
             addView(openMediaButton.apply {
                 visibility = GONE
@@ -210,8 +210,8 @@ private class NowPlayingPageView(
         commentCountKey = null
         commentCountRequest?.cancel()
         commentBadge.visibility = GONE
-        title.text = host.getString(R.string.ui_no_media_detected_yet)
-        subtitle.text = host.getString(R.string.ui_media_streams_empty_hint)
+        title.text = host.getString(R.string.ui_media_no_player)
+        subtitle.text = host.getString(R.string.ui_media_no_music)
         showPlaceholderArtwork()
         stage.showMessage(host.getString(R.string.ui_now_playing_waiting))
         openMediaButton.visibility = VISIBLE
@@ -294,14 +294,8 @@ private class NowPlayingPageView(
                     NowPlayingMenuItem(host.getString(R.string.ui_lyrics_offset), enabled = track != null) {
                         showLyricsOffsetSheet(host, ui) { session?.refreshLyricsOffset() }
                     },
-                    NowPlayingMenuItem(host.getString(R.string.ui_search_online_again), enabled = track != null) {
-                        showConfirmSheet(
-                            host,
-                            ui,
-                            host.getString(R.string.ui_search_online_again_confirm),
-                            host.getString(R.string.ui_search_online_replace_cache_msg),
-                            host.getString(R.string.ui_search_online_again)
-                        ) { host.uiActions.searchOnlineLyricsForCurrentMedia() }
+                    NowPlayingMenuItem(host.getString(R.string.ui_search_lyrics_menu), enabled = track != null) {
+                        host.uiActions.openLyricsSearch()
                     },
                     NowPlayingMenuItem(
                         label = host.getString(R.string.ui_menu_floating_lyrics),

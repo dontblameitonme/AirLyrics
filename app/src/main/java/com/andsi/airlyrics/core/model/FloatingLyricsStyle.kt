@@ -1,11 +1,5 @@
 package com.andsi.airlyrics.core.model
 
-/**
- * Visual configuration for the floating lyrics window.
- *
- * Keep this file data-only so UI pages and the floating window controller can
- * share the same contract without depending on each other's implementation.
- */
 data class FloatingLyricsStyle(
     val presetName: String,
     val textSizeSp: Float,
@@ -22,15 +16,31 @@ data class FloatingLyricsStyle(
     val maxWidthPercent: Int,
     val gravity: Int,
     val fontFamily: FloatingLyricsFontFamily = FloatingLyricsFontFamily.SYSTEM_DEFAULT,
-    val fontWeight: Int = FloatingLyricsFontWeight.DEFAULT
-)
+    val fontWeight: Int = FloatingLyricsFontWeight.DEFAULT,
+    val glow: LyricsGlowStyle = LyricsGlowStyle(),
+    val backgroundBlurPercent: Int = 0,
+    val customFontId: String? = null
+) {
+    val fontId: String
+        get() = if (fontFamily == FloatingLyricsFontFamily.CUSTOM) {
+            customFontId ?: FloatingLyricsFontFamily.CUSTOM.key
+        } else fontFamily.key
+}
 
-/** Font sources that can be applied only to the floating lyrics text. */
+internal object FloatingLyricsTextSize {
+    const val MIN_SP = 4
+    const val MAX_SP = 56
+    const val DEFAULT_SP = 18f
+
+    fun normalize(sizeSp: Float): Float =
+        if (sizeSp.isNaN()) DEFAULT_SP else sizeSp.coerceIn(MIN_SP.toFloat(), MAX_SP.toFloat())
+}
+
 enum class FloatingLyricsFontFamily(val key: String) {
     SYSTEM_DEFAULT("system_default"),
-    SANS_SERIF("sans_serif"),
     SERIF("serif"),
-    MONOSPACE("monospace"),
+    ROUNDED("swei_gothic_sc"),
+    HANDWRITING("wenkai"),
     CUSTOM("custom");
 
     companion object {
@@ -40,7 +50,6 @@ enum class FloatingLyricsFontFamily(val key: String) {
     }
 }
 
-/** Shared standard values for the floating lyrics font-weight control. */
 object FloatingLyricsFontWeight {
     const val MIN = 100
     const val MAX = 900
@@ -60,7 +69,6 @@ object FloatingLyricsFontWeight {
     fun fromLevel(level: Int): Int = level.coerceIn(LEVEL_MIN, LEVEL_MAX) * STEP
 }
 
-/** A named preset shown in the floating-window settings page. */
 data class FloatingLyricsPreset(
     val key: String,
     val title: String

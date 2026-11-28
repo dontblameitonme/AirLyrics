@@ -6,12 +6,6 @@ import androidx.appcompat.app.AppCompatActivity
 import com.andsi.airlyrics.ui.navigation.Page
 import com.andsi.airlyrics.ui.navigation.SettingsSubPage
 
-/**
- * UI-facing host for the handwritten main screen.
- *
- * Pages receive this small boundary instead of the concrete activity, keeping
- * layout code stable while the app layer continues to own wiring and services.
- */
 internal abstract class MainUiHost(
     val activity: AppCompatActivity,
     private val uiStateProvider: () -> MainUiState,
@@ -23,6 +17,7 @@ internal abstract class MainUiHost(
     FloatingUiHost,
     SettingsUiHost,
     NowPlayingUiHost {
+    val appearance by lazy { com.andsi.airlyrics.ui.theme.AppearanceTransition(this) }
     private val currentLoad = com.andsi.airlyrics.ui.async.LatestUiTaskRunner()
     private val recentLoad = com.andsi.airlyrics.ui.async.LatestUiTaskRunner()
     private val savedLoad = com.andsi.airlyrics.ui.async.LatestUiTaskRunner()
@@ -41,15 +36,13 @@ internal abstract class MainUiHost(
     var windowLayout = com.andsi.airlyrics.ui.layout.WindowLayoutSpec(0f, 0f, 1f)
     open val interactions by lazy { com.andsi.airlyrics.ui.state.MainInteractionState() }
     open val mascotSession by lazy { MascotSession() }
+    @Suppress("SameReturnValue")
+    open val appUpdates: AppUpdateUi? get() = null
     val windowGeneration = kotlinx.coroutines.flow.MutableStateFlow(0L)
     var savedLyricsSelectionBackHandler: (() -> Boolean)? = null
-    /** A confirmed deletion keeps the current list in place until its data refresh can animate. */
     var savedLyricsDeletionPending: Set<String>? = null
     var savedLyricsDeletionRefresh: ((Set<String>) -> Unit)? = null
     val interactionUi = com.andsi.airlyrics.ui.state.InteractionUiRegistry()
-    private var panelControlIndex = 0
-    fun beginPanelControls() { panelControlIndex = 0 }
-    fun nextPanelControlKey(kind: String): String? = interactions.panel?.let { "panel.control.${it.name}.$kind.${panelControlIndex++}" }
 
     init {
         activity.lifecycle.addObserver(
@@ -65,6 +58,7 @@ internal abstract class MainUiHost(
                     if (activity.isFinishing) {
                         interactions.read("aux.order")?.getStringArrayList("items")?.toList()?.forEach { forgetAuxiliaryDialog(it) }
                     }
+                    appearance.dispose()
                     onInteractionsDestroyed(activity.isFinishing)
                 }
             },

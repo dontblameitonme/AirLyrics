@@ -30,12 +30,18 @@ dependencies = [
 
 [[package]]
 name = "airlyrics_lyrics"
-version = "1.2.8"
+version = "1.2.11"
 dependencies = [
+ "aes",
+ "base64",
+ "ecb",
+ "flate2",
  "hmac",
  "jni",
+ "md5",
  "musixmatch-inofficial",
  "ncmapi2",
+ "quick-xml",
  "regex",
  "reqwest",
  "serde",
@@ -1195,6 +1201,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "quick-xml"
+version = "0.42.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "41b1177fdf999d2321d3fb46ff47159d9c1fb9ad66a4879f8c50a0b504615e9b"
+dependencies = [
+ "memchr",
+]
+
+[[package]]
 name = "quinn"
 version = "0.11.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1247,7 +1262,7 @@ dependencies = [
  "once_cell",
  "socket2",
  "tracing",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

@@ -17,6 +17,10 @@ import android.widget.TextView
 import androidx.core.view.doOnPreDraw
 import androidx.core.view.isVisible
 import androidx.core.widget.NestedScrollView
+import androidx.recyclerview.widget.AdapterListUpdateCallback
+import androidx.recyclerview.widget.AsyncDifferConfig
+import androidx.recyclerview.widget.AsyncListDiffer
+import androidx.recyclerview.widget.ConcatAdapter
 import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
@@ -25,22 +29,25 @@ import com.andsi.airlyrics.R
 import com.andsi.airlyrics.core.model.PlainLyricsSearchSource
 import com.andsi.airlyrics.i18n.lyrics.localizedPlainLyricsProviderName
 import com.andsi.airlyrics.lyrics.search.LyricsCandidate
+import com.andsi.airlyrics.lyrics.search.ManualWordSource
+import com.andsi.airlyrics.ui.components.styleAirTextButton
 import com.andsi.airlyrics.ui.theme.AirLyricsPalette
 import com.google.android.material.tabs.TabLayout
 import java.util.Locale
+import java.util.concurrent.Executor
 
-/** Source keys own pages; positions are never used as request identities. */
-@SuppressLint("ViewConstructor") // Created with session dependencies, never inflated from XML.
+@SuppressLint("ViewConstructor")
 internal class LyricsSourcePages(
     context: Context,
     private val palette: AirLyricsPalette,
     private val session: LyricsSearchSession,
     private val errorText: (Throwable) -> String,
-    private val onSpotifyIdSearch: () -> Unit
+    private val onSpotifyIdSearch: () -> Unit,
+    private val onWordLyricsSearch: () -> Unit = {},
+    private val diffExecutor: Executor? = null
 ) : LinearLayout(context) {
     private val tabs = object : TabLayout(context) {
         override fun selectTab(tab: Tab?, updateIndicator: Boolean) {
-            // Clicks update the destination; the pager owns movement and visual selection.
             super.selectTab(tab, false)
         }
     }
@@ -49,6 +56,7 @@ internal class LyricsSourcePages(
     private var results = emptyMap<PlainLyricsSearchSource, SourceResults>()
     private val pages = PageAdapter()
     private val mountedPages = mutableSetOf<Page>()
+    private var disposed = false
     var blocksInteraction = false
         set(value) {
             if (field == value) return
@@ -59,7 +67,6 @@ internal class LyricsSourcePages(
     override fun onInterceptTouchEvent(event: MotionEvent): Boolean =
         blocksInteraction || super.onInterceptTouchEvent(event)
 
-    // This pane only absorbs input while another pane is taking over; it has no click action.
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean =
         blocksInteraction || super.onTouchEvent(event)
@@ -77,7 +84,6 @@ internal class LyricsSourcePages(
         })
         tabs.isTabIndicatorFullWidth = false
         tabs.tabIndicatorAnimationMode = TabLayout.INDICATOR_ANIMATION_MODE_ELASTIC
-        // A pressed ripple would highlight the destination before the indicator arrives.
         tabs.tabRippleColor = null
         tabs.addOnTabSelectedListener(object : TabLayout.OnTabSelectedListener {
             override fun onTabSelected(tab: TabLayout.Tab) {
@@ -106,6 +112,8 @@ internal class LyricsSourcePages(
         })
         addView(pager, LayoutParams(-1, 0, 1f))
     }
+
+    fun capturePositions() = mountedPages.forEach(Page::save)
 
     fun render(next: Map<PlainLyricsSearchSource, SourceResults>) {
         val keys = next.keys.toList()
@@ -144,7 +152,7 @@ internal class LyricsSourcePages(
                         tab.contentDescription = tabDescription(source)
                         tab.view.isSelected = wasSelected
                     }
-                    pages.notifyItemChanged(index)
+                    pages.notifyItemChanged(index, source)
                 }
             }
         }
@@ -164,7 +172,8 @@ internal class LyricsSourcePages(
             result?.error != null -> context.getString(R.string.search_failed)
             else -> result?.candidates?.size?.toString().orEmpty()
         }
-        val name = context.localizedPlainLyricsProviderName(source.key)
+        val name = if(result?.wordQuery!=null) context.getString(R.string.search_word_results)
+            else context.localizedPlainLyricsProviderName(source.key)
         return if (suffix.isEmpty()) name else "$name  ·  $suffix"
     }
 
@@ -190,7 +199,6 @@ internal class LyricsSourcePages(
 
     // Motion Prompt #069 · MIT License (c) 2026 Shohei Ohtaki · https://showheyohtaki.github.io/motion-prompt/#069
     // Motion Prompt #072 · MIT License (c) 2026 Shohei Ohtaki · https://showheyohtaki.github.io/motion-prompt/#072
-    // The status occupies the same first-row space; no shimmer or extra illustration is needed.
     private inner class Page(val frame: FrameLayout) : RecyclerView.ViewHolder(frame) {
         val list = RecyclerView(context).apply {
             clipToPadding = false
@@ -204,18 +212,17 @@ internal class LyricsSourcePages(
                 })
             })
         }
-        private val rows = Rows().also { list.adapter = it }
+        private val rows = Rows()
+        private val footer = FooterRows { body -> shownResult?.let { renderWordFooter(body,it) } }
         private val idSearch = com.google.android.material.button.MaterialButton(context).apply {
-            text = context.getString(R.string.search_spotify_id)
+            text = context.getString(R.string.search_try_spotify_id)
             isAllCaps = false
             letterSpacing = 0f
             gravity = Gravity.START or Gravity.CENTER_VERTICAL
             minimumHeight = dp(48)
             setPadding(dp(4), 0, dp(12), 0)
-            backgroundTintList = ColorStateList.valueOf(android.graphics.Color.TRANSPARENT)
-            setTextColor(palette.accent)
+            styleAirTextButton()
             setIconResource(R.drawable.ic_air_search)
-            iconTint = ColorStateList.valueOf(palette.accent)
             stateListAnimator = null
             setOnClickListener { if (!blocksInteraction) onSpotifyIdSearch() }
         }
@@ -226,15 +233,104 @@ internal class LyricsSourcePages(
             minimumHeight = dp(48)
             gravity = Gravity.START or Gravity.CENTER_VERTICAL
             setPadding(dp(4), 0, dp(12), 0)
-            backgroundTintList = ColorStateList.valueOf(android.graphics.Color.TRANSPARENT)
-            setTextColor(palette.accent)
+            styleAirTextButton()
             stateListAnimator = null
-            setOnClickListener { if (!blocksInteraction) session.searchSpicyByTitle() }
+            setOnClickListener {
+                if(!blocksInteraction) {
+                    if(source==PlainLyricsSearchSource.NETEASE) {
+                        if(shownResult?.wordDetail!=null) session.backToWordRecordings() else session.searchNeteaseByTitle()
+                    }
+                    else session.searchSpicyByTitle()
+                }
+            }
+        }
+        private val wordSearch = com.google.android.material.button.MaterialButton(context).apply {
+            text=context.getString(R.string.search_try_word_search)
+            isAllCaps=false
+            letterSpacing=0f
+            gravity=Gravity.START or Gravity.CENTER_VERTICAL
+            minimumHeight=dp(48)
+            setPadding(dp(4),0,dp(12),0)
+            styleAirTextButton()
+            setIconResource(R.drawable.ic_air_search)
+            stateListAnimator=null
+            contentDescription=context.getString(R.string.search_try_word_search)
+            setOnClickListener { if(!blocksInteraction) onWordLyricsSearch() }
+        }
+        private val recordingHeading=TextView(context).apply {
+            textSize=14f
+            setTextColor(palette.textStrong)
+            setPadding(dp(4),dp(4),dp(4),dp(12))
+            visibility=GONE
+        }
+        private fun renderWordFooter(body:LinearLayout,result:SourceResults) {
+            body.removeAllViews()
+            body.setPadding(dp(4),dp(12),dp(4),dp(16))
+            fun row(message:CharSequence,action:(()->Unit)?=null) {
+                body.addView(object:androidx.appcompat.widget.AppCompatTextView(context) {
+                    override fun getAccessibilityClassName():CharSequence =
+                        if(isClickable) android.widget.Button::class.java.name else super.getAccessibilityClassName()
+                }.apply {
+                    text=message
+                    textSize=14f
+                    setTextColor(if(action==null) palette.textMuted else palette.accent)
+                    setPadding(dp(4),dp(12),dp(4),dp(12))
+                    minimumHeight=dp(48)
+                    if(action!=null) {
+                        isFocusable=true
+                        val selectable=android.util.TypedValue()
+                        context.theme.resolveAttribute(android.R.attr.selectableItemBackground,selectable,true)
+                        setBackgroundResource(selectable.resourceId)
+                        setOnClickListener { if(!blocksInteraction) action() }
+                    }
+                },LayoutParams(-1,-2))
+            }
+            val detail=result.wordDetail
+            if(result.candidates.isEmpty()) {
+                when {
+                    result.loading -> row(context.getString(if(detail!=null) R.string.search_lyrics_loading else R.string.search_songs_loading))
+                    detail!=null && detail.error==null -> row(context.getString(R.string.search_no_lyrics))
+                    detail==null && result.wordResults.values.none { it.error!=null } -> row(context.getString(R.string.search_empty))
+                }
+            }
+            if(detail!=null) {
+                if(detail.error!=null) row(context.getString(R.string.search_source_retry,
+                    context.localizedPlainLyricsProviderName(detail.recording.source.key),
+                    context.getString(R.string.search_retry))) { session.openWordRecording(detail.recording,true) }
+            } else {
+                if(result.error!=null) row(context.getString(R.string.search_failed)) { session.retryWordFailures() }
+                ManualWordSource.entries.forEach { provider ->
+                    val state=result.wordResults[provider] ?: return@forEach
+                    if(state.error!=null && !state.loading) row(context.getString(R.string.search_source_retry,
+                        context.localizedPlainLyricsProviderName(provider.key),context.getString(R.string.search_retry))) {
+                        session.retryWordFailure(provider)
+                    }
+                }
+                val loading=result.loading || appendLoading
+                if(loading && result.candidates.isNotEmpty()) {
+                    body.addView(LyricsLoadingView(context,palette).apply {
+                        gravity=Gravity.START or Gravity.CENTER_VERTICAL
+                        setPadding(dp(4),dp(12),dp(4),dp(12))
+                    },LayoutParams(-1,-2))
+                }
+                if(!loading && result.wordResults.values.any { it.hasMore }) row(context.getString(R.string.search_more_songs)) {
+                    ManualWordSource.entries.forEach(session::moreWordRecordings)
+                } else if(!result.loading && result.candidates.isNotEmpty() && result.error==null &&
+                    result.wordResults.values.none { it.error!=null }) {
+                    row(context.getString(R.string.search_no_more_results))
+                }
+            }
         }
         private val tools = LinearLayout(context).apply {
             orientation = VERTICAL
             addView(idSearch, LayoutParams(-1, -2))
-            addView(byTitle, LayoutParams(-1, -2))
+            addView(LinearLayout(context).apply {
+                orientation=HORIZONTAL
+                gravity=Gravity.CENTER_VERTICAL
+                addView(wordSearch,LayoutParams(0,-2,1f))
+                addView(byTitle,LayoutParams(-2,-2))
+            },LayoutParams(-1,-2))
+            addView(recordingHeading,LayoutParams(-1,-2))
             visibility = GONE
         }
         private val loading = LyricsLoadingView(context, palette)
@@ -260,7 +356,6 @@ internal class LyricsSourcePages(
             setOnClickListener { if (visual == SourceVisual.EMPTY || visual == SourceVisual.ERROR)
                 source?.let(session::retry) }
         }
-        // The clickable status row must pass vertical drags up to the AppBarLayout.
         private val status = NestedScrollView(context).apply {
             minimumHeight = dp(80)
             isVerticalScrollBarEnabled = false
@@ -277,6 +372,10 @@ internal class LyricsSourcePages(
         private var shownResult: SourceResults? = null
         private var visual = SourceVisual.RESULTS
         private var resetScrollOnResult = false
+        private var cataloguePosition:android.os.Parcelable?=null
+        private var appendLoading=false
+        private var restorePageOnCommit=false
+        private var restoreCatalogueOnCommit=false
 
         init {
             // Keep this scroll child visible even without rows so blank space can expand the AppBarLayout.
@@ -284,6 +383,8 @@ internal class LyricsSourcePages(
                 addView(list, FrameLayout.LayoutParams(-1, -1))
                 addView(status, FrameLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
             }
+            list.adapter=ConcatAdapter(ConcatAdapter.Config.Builder()
+                .setStableIdMode(ConcatAdapter.Config.StableIdMode.ISOLATED_STABLE_IDS).build(),rows,footer)
             frame.addView(LinearLayout(context).apply {
                 orientation = VERTICAL
                 addView(tools, LayoutParams(-1, -2))
@@ -297,7 +398,7 @@ internal class LyricsSourcePages(
         }
 
         fun save() {
-            if (generation != session.resultsGeneration) return
+            if (generation != session.resultsGeneration || list.visibility != VISIBLE || list.childCount == 0) return
             source?.let { key ->
                 list.layoutManager?.onSaveInstanceState()?.let { session.pagePositions[key] = it }
             }
@@ -312,15 +413,47 @@ internal class LyricsSourcePages(
             generation = session.resultsGeneration
             val result = results.getValue(key)
             shownResult = result
-            tools.visibility = if (key == PlainLyricsSearchSource.SPICY) VISIBLE else GONE
-            byTitle.visibility = if (result.spotifyId != null) VISIBLE else GONE
+            val openingDetail=result.wordDetail!=null && previous?.wordDetail?.recording?.key!=result.wordDetail.recording.key
+            val returningToSongs=previous?.wordDetail!=null && result.wordDetail==null && result.wordQuery!=null &&
+                result.wordQuery==previous.wordQuery && result.wordResults===previous.wordResults
+            if(!samePage || (result.loading && result.candidates.isEmpty() && !returningToSongs)) {
+                cataloguePosition=null
+                restoreCatalogueOnCommit=false
+            }
+            if(openingDetail && previous?.wordDetail==null) {
+                cataloguePosition=list.layoutManager?.onSaveInstanceState()
+            }
+            if(!samePage) restorePageOnCommit=true
+            if(openingDetail || (result.loading && result.candidates.isEmpty())) resetScrollOnResult=true
+            if(returningToSongs) restoreCatalogueOnCommit=true
+            tools.visibility = if (key==PlainLyricsSearchSource.NETEASE || key==PlainLyricsSearchSource.SPICY) VISIBLE else GONE
+            idSearch.visibility=if(key==PlainLyricsSearchSource.SPICY) VISIBLE else GONE
+            wordSearch.visibility=if(key==PlainLyricsSearchSource.NETEASE) VISIBLE else GONE
+            wordSearch.text=result.wordQuery?.title
+                ?: context.getString(R.string.search_try_word_search)
+            wordSearch.maxLines=1
+            wordSearch.ellipsize=android.text.TextUtils.TruncateAt.END
+            wordSearch.contentDescription=if(result.wordQuery!=null) context.getString(R.string.search_edit_query)
+                else context.getString(R.string.search_try_word_search)
+            recordingHeading.visibility=if(result.wordDetail!=null) VISIBLE else GONE
+            recordingHeading.text=result.wordDetail?.recording?.song?.let { song ->
+                listOf(song.title,listOf(song.artist,song.album).filter(String::isNotBlank).joinToString(" · "))
+                    .filter(String::isNotBlank).joinToString("\n")
+            }
+            val showFooter=result.wordQuery!=null &&
+                (result.wordDetail==null || result.candidates.isEmpty() || result.wordDetail.error!=null)
+            byTitle.visibility = if (result.spotifyId!=null || result.wordQuery!=null) VISIBLE else GONE
+            byTitle.setText(if(result.wordDetail!=null) R.string.search_back_recordings else if(key==PlainLyricsSearchSource.NETEASE) R.string.search_regular_search else R.string.search_by_title)
             idSearch.text = result.spotifyId?.let { context.getString(R.string.search_spotify_id_active, it) }
-                ?: context.getString(R.string.search_spotify_id)
-            idSearch.contentDescription = context.getString(R.string.search_spotify_id)
-            if (!samePage && result.loading && result.candidates.isEmpty()) resetScrollOnResult = true
+                ?: context.getString(R.string.search_try_spotify_id)
+            idSearch.contentDescription = context.getString(R.string.search_try_spotify_id)
+            val keepCatalogue=samePage && visual==SourceVisual.RESULTS &&
+                rows.itemCount>0 && result.candidates.isNotEmpty() &&
+                result.wordQuery!=null && result.wordQuery==previous?.wordQuery &&
+                result.wordDetail==null && previous.wordDetail==null
             val nextVisual = when {
-                result.candidates.isNotEmpty() -> SourceVisual.RESULTS
                 result.loading -> SourceVisual.LOADING
+                result.candidates.isNotEmpty() -> SourceVisual.RESULTS
                 result.error != null -> SourceVisual.ERROR
                 !result.searched -> SourceVisual.IDLE
                 else -> SourceVisual.EMPTY
@@ -329,40 +462,64 @@ internal class LyricsSourcePages(
                 ValueAnimator.areAnimatorsEnabled()
             val firstResults = animate && previous?.candidates?.isEmpty() == true &&
                 result.candidates.isNotEmpty()
-            val leavingResults = animate && previous?.candidates?.isNotEmpty() == true &&
-                result.loading && result.candidates.isEmpty()
-
+            val pageGeneration=generation
             list.animate().cancel()
-            list.translationY = 0f
-            rows.canOpen = result.candidates.isNotEmpty()
-            if (leavingResults) {
-                // Keep the old rows only for their 120 ms exit. They cannot open a stale preview.
-                list.animate().alpha(0f).translationY(-dp(4).toFloat()).setDuration(120)
-                    .withEndAction {
-                        if (shownResult === result) {
-                            rows.submit(key, emptyList())
-                            list.scrollToPosition(0)
-                            resetScrollOnResult = false
-                        }
-                        list.alpha = 1f
-                        list.translationY = 0f
-                    }.start()
-            } else {
-                if (result.loading && result.candidates.isEmpty()) session.pagePositions.remove(key)
-                rows.submit(key, result.candidates)
-                list.alpha = if (firstResults) 0f else 1f
-                if (resetScrollOnResult && result.candidates.isNotEmpty()) {
-                    list.scrollToPosition(0)
-                    resetScrollOnResult = false
+            list.translationY=0f
+            rows.canOpen=keepCatalogue
+
+            val preparing=result.loading || (result.candidates.isNotEmpty() && !rows.isCurrentList(key,result.candidates))
+            if(keepCatalogue) {
+                if(preparing && !appendLoading) {
+                    appendLoading=true
+                    footer.show(true)
                 }
-                if (firstResults) revealFirstRows(result)
+            } else {
+                appendLoading=false
+                if(preparing) {
+                    list.visibility=INVISIBLE
+                    showStatus(SourceVisual.LOADING,result,animate)
+                }
             }
-            showStatus(nextVisual, result, animate)
-            if (!samePage && !leavingResults) {
-                session.pagePositions[key]?.let { list.layoutManager?.onRestoreInstanceState(it) }
-                    ?: list.scrollToPosition(0)
+            if(result.loading) {
+                if(result.candidates.isEmpty()) session.pagePositions.remove(key)
+                if(blocksInteraction) finish()
+                return
             }
-            if (blocksInteraction) finish()
+            rows.submit(key,result.candidates) {
+                val submissionIsCurrent = !disposed && source == key && generation == pageGeneration &&
+                    shownResult === result && results[key] === result
+                if (!submissionIsCurrent) return@submit
+                // Update the footer with the new rows. Removing it before the diff commits would
+                // temporarily shorten the old list and force a scroll correction at its bottom.
+                appendLoading=false
+                footer.show(showFooter)
+                if(restoreCatalogueOnCommit || restorePageOnCommit) {
+                    // Reappearing rows must not steal focus and scroll a partially visible song into view.
+                    list.descendantFocusability=FOCUS_BLOCK_DESCENDANTS
+                    list.doOnPreDraw { list.descendantFocusability=FOCUS_AFTER_DESCENDANTS }
+                }
+                rows.canOpen=result.candidates.isNotEmpty()
+                if(previous?.wordDetail?.options!=result.wordDetail?.options && rows.itemCount>0)
+                    rows.notifyItemRangeChanged(0,rows.itemCount)
+                list.alpha=if(firstResults) 0f else 1f
+                if(resetScrollOnResult && result.candidates.isNotEmpty()) {
+                    list.scrollToPosition(0)
+                    resetScrollOnResult=false
+                    restorePageOnCommit=false
+                } else if(restorePageOnCommit) {
+                    session.pagePositions[key]?.let { list.layoutManager?.onRestoreInstanceState(it) }
+                        ?: list.scrollToPosition(0)
+                }
+                restorePageOnCommit=false
+                if(restoreCatalogueOnCommit) {
+                    cataloguePosition?.let { list.layoutManager?.onRestoreInstanceState(it) }
+                    restoreCatalogueOnCommit=false
+                }
+                list.visibility=VISIBLE
+                if(firstResults) revealFirstRows(result)
+                showStatus(if(result.wordQuery!=null) SourceVisual.RESULTS else nextVisual,result,animate)
+                if(blocksInteraction) finish()
+            }
         }
 
         private fun revealFirstRows(result: SourceResults) {
@@ -385,17 +542,27 @@ internal class LyricsSourcePages(
         private fun showStatus(next: SourceVisual, result: SourceResults, animate: Boolean) {
             val previous = visual
             visual = next
+            if (next == SourceVisual.IDLE) {
+                status.animate().cancel()
+                loading.animate().cancel()
+                message.animate().cancel()
+                status.visibility = GONE
+                loading.visibility = GONE
+                message.visibility = GONE
+                status.importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+                return
+            }
             if (next != SourceVisual.RESULTS && next != SourceVisual.LOADING) {
                 messageTitle.text = when {
                     next == SourceVisual.ERROR -> errorText(result.error!!)
-                    next == SourceVisual.IDLE -> context.getString(R.string.search_ready)
+                    result.wordDetail != null -> context.getString(R.string.search_no_lyrics)
                     result.spotifyId != null -> context.getString(R.string.search_spotify_id_empty)
                     else -> context.getString(R.string.search_empty)
                 }
-                messageDetail.text = if (next == SourceVisual.IDLE) "" else context.getString(R.string.search_retry)
-                messageDetail.visibility = if (next == SourceVisual.IDLE) GONE else VISIBLE
-                message.isClickable = next != SourceVisual.IDLE
-                message.isFocusable = next != SourceVisual.IDLE
+                messageDetail.text = if (result.wordQuery!=null && next!=SourceVisual.ERROR) "" else context.getString(R.string.search_retry)
+                messageDetail.visibility = VISIBLE
+                message.isClickable = result.wordQuery==null || next==SourceVisual.ERROR
+                message.isFocusable = true
             }
             if (previous == next && status.isVisible) return
             status.animate().cancel()
@@ -413,7 +580,7 @@ internal class LyricsSourcePages(
             status.visibility = VISIBLE
             val nextView = if (next == SourceVisual.LOADING) loading else message
             val previousView = if (previous == SourceVisual.LOADING) loading else message
-            if (animate && previous != SourceVisual.RESULTS && previousView !== nextView) {
+            if (animate && previous != SourceVisual.RESULTS && previous != SourceVisual.IDLE && previousView !== nextView) {
                 nextView.visibility = VISIBLE
                 nextView.alpha = 0f
                 nextView.translationY = dp(8).toFloat()
@@ -442,6 +609,7 @@ internal class LyricsSourcePages(
         }
 
         fun finish() {
+            list.descendantFocusability=FOCUS_AFTER_DESCENDANTS
             list.animate().cancel()
             for (index in 0 until list.childCount) {
                 list.getChildAt(index).apply {
@@ -455,17 +623,17 @@ internal class LyricsSourcePages(
             message.animate().cancel()
             list.alpha = 1f
             list.translationY = 0f
+            list.visibility=if(visual==SourceVisual.LOADING) INVISIBLE else VISIBLE
             status.alpha = 1f
             status.translationY = 0f
             loading.alpha = 1f
             loading.translationY = 0f
             message.alpha = 1f
             message.translationY = 0f
-            // The preview owns the loading indicator during the handoff.
-            status.visibility = if (visual == SourceVisual.RESULTS ||
+            status.visibility = if (visual == SourceVisual.RESULTS || visual == SourceVisual.IDLE ||
                 (blocksInteraction && visual == SourceVisual.LOADING)) GONE else VISIBLE
             loading.visibility = if (visual == SourceVisual.LOADING) VISIBLE else GONE
-            message.visibility = if (visual == SourceVisual.EMPTY || visual == SourceVisual.ERROR || visual == SourceVisual.IDLE) VISIBLE else GONE
+            message.visibility = if (visual == SourceVisual.EMPTY || visual == SourceVisual.ERROR) VISIBLE else GONE
         }
     }
 
@@ -486,6 +654,29 @@ internal class LyricsSourcePages(
             holder.source = null
             mountedPages.remove(holder)
         }
+    }
+
+    private class FooterView(val body:LinearLayout):RecyclerView.ViewHolder(body)
+    private inner class FooterRows(private val bindBody:(LinearLayout)->Unit):RecyclerView.Adapter<FooterView>() {
+        private var visible=false
+        init { setHasStableIds(true) }
+        override fun getItemId(position:Int)=0L
+        override fun getItemCount()=if(visible) 1 else 0
+        fun show(next:Boolean) {
+            val before=visible
+            visible=next
+            when {
+                !before && next -> notifyItemInserted(0)
+                before && !next -> notifyItemRemoved(0)
+                next -> notifyItemChanged(0)
+            }
+        }
+        override fun onCreateViewHolder(parent:ViewGroup,viewType:Int)=FooterView(LinearLayout(context).apply {
+            orientation=VERTICAL
+            layoutParams=RecyclerView.LayoutParams(-1,-2)
+            accessibilityLiveRegion=ACCESSIBILITY_LIVE_REGION_POLITE
+        })
+        override fun onBindViewHolder(holder:FooterView,position:Int)=bindBody(holder.body)
     }
 
     private inner class Row(val box: LinearLayout) : RecyclerView.ViewHolder(box) {
@@ -520,7 +711,7 @@ internal class LyricsSourcePages(
             box.setPadding(dp(4), dp(16), dp(4), dp(16))
             titleLine.addView(heading, LayoutParams(0, -2, 1f))
             titleLine.addView(idBadge, LayoutParams(-2, -2).apply { marginStart = dp(8) })
-            titleLine.addView(duration, LayoutParams(-2, -2).apply { marginStart = dp(16) })
+            titleLine.addView(duration, LayoutParams(-2, -2).apply { marginStart = dp(12) })
             box.addView(titleLine)
             box.addView(detail, LayoutParams(-1, -2).apply { topMargin = dp(6) })
             val selectable = android.util.TypedValue()
@@ -531,45 +722,81 @@ internal class LyricsSourcePages(
     }
 
     private inner class Rows : RecyclerView.Adapter<Row>() {
-        private var source: PlainLyricsSearchSource? = null
-        private var candidates = emptyList<LyricsCandidate>()
+        private val differ = AsyncListDiffer(
+            AdapterListUpdateCallback(this),
+            AsyncDifferConfig.Builder(object : DiffUtil.ItemCallback<LyricsCandidate>() {
+                override fun areItemsTheSame(oldItem: LyricsCandidate, newItem: LyricsCandidate) =
+                    oldItem.source == newItem.source && oldItem.id == newItem.id
+                override fun areContentsTheSame(oldItem: LyricsCandidate, newItem: LyricsCandidate) =
+                    oldItem == newItem
+            }).apply { diffExecutor?.let(::setBackgroundThreadExecutor) }.build()
+        )
+        private var committedSource:PlainLyricsSearchSource?=null
+        private var committedList:List<LyricsCandidate>?=null
         var canOpen = false
         init { setHasStableIds(true) }
-        override fun getItemCount() = candidates.size
+        override fun getItemCount() = differ.currentList.size
         override fun getItemId(position: Int): Long {
-            val candidate = candidates[position]
+            val candidate = differ.currentList[position]
             var hash = -3750763034362895579L
             candidate.id.forEach { hash = (hash xor it.code.toLong()) * 1099511628211L }
             return hash xor (candidate.source.ordinal.toLong() shl 56)
         }
-        fun submit(key: PlainLyricsSearchSource, next: List<LyricsCandidate>) {
-            val before = candidates
-            val beforeSource = source
-            if (beforeSource == key && before == next) return
-            source = key
-            candidates = next
-            DiffUtil.calculateDiff(object : DiffUtil.Callback() {
-                override fun getOldListSize() = before.size
-                override fun getNewListSize() = next.size
-                override fun areItemsTheSame(oldItemPosition: Int, newItemPosition: Int) =
-                    beforeSource == key && before[oldItemPosition].id == next[newItemPosition].id
-                override fun areContentsTheSame(oldItemPosition: Int, newItemPosition: Int) =
-                    before[oldItemPosition] == next[newItemPosition]
-            }).dispatchUpdatesTo(this@Rows)
+        fun isCurrentList(key:PlainLyricsSearchSource,next:List<LyricsCandidate>)=
+            committedSource==key && committedList===next
+
+        fun submit(key:PlainLyricsSearchSource,next:List<LyricsCandidate>,onCommitted:()->Unit) {
+            differ.submitList(next.takeIf { it.isNotEmpty() }) {
+                committedSource=key
+                committedList=next
+                onCommitted()
+            }
         }
         override fun onCreateViewHolder(parent: ViewGroup, viewType: Int) = Row(
             LinearLayout(context).apply { layoutParams = RecyclerView.LayoutParams(-1, -2) }
         )
         override fun onBindViewHolder(holder: Row, position: Int) {
-            val candidate = candidates[position]
+            val candidate = differ.currentList[position]
             holder.duration.text = candidate.song.durationMs.takeIf { it > 0 }?.let {
                 String.format(Locale.ROOT, "%d:%02d", it / 60000, it / 1000 % 60)
             }.orEmpty()
             holder.heading.text = candidate.song.title.ifBlank { context.getString(R.string.search_spotify_track) }
             holder.idBadge.visibility = if (candidate.spotifyIdMatch) VISIBLE else GONE
-            holder.detail.text = listOf(candidate.song.artist, candidate.song.album)
-                .filter { it.isNotBlank() }.joinToString(" · ").ifBlank { candidate.id }
-            holder.box.setOnClickListener { if (canOpen) session.preview(candidate) }
+            val parent=results[candidate.source]?.wordDetail
+            val wordMode=candidate.recording!=null || candidate.wordOption!=null || candidate.wordVersion!=null
+            val provider=context.localizedPlainLyricsProviderName(candidate.providerKey)
+            val option=candidate.wordOption
+            val optionState=option?.let { results[candidate.source]?.wordDetail?.options?.get(it.key) }
+            val version=candidate.wordVersion
+            if(version!=null) holder.heading.text=context.getString(R.string.search_version,provider,
+                context.getString(if(version.isWordTimed) R.string.search_version_word else R.string.search_version_line))
+            else if(option!=null) holder.heading.text=if(option.song.title!=parent?.recording?.song?.title)
+                option.song.title else context.getString(R.string.search_version,provider,
+                    context.getString(R.string.search_lyric_number,position+1))
+            val metadata=when {
+                candidate.recording!=null -> listOf(provider,candidate.song.artist,candidate.song.album)
+                option!=null -> listOf(option.creator,option.rating.takeIf(String::isNotBlank)?.let {
+                    context.getString(R.string.search_lyric_rating,it) }.orEmpty(),
+                    option.song.artist.takeIf { it!=parent?.recording?.song?.artist }.orEmpty())
+                version!=null && parent!=null -> emptyList()
+                else -> listOf(candidate.song.artist,candidate.song.album,
+                    candidate.id.takeIf { candidate.spotifyIdMatch }.orEmpty())
+            }.filter(String::isNotBlank).joinToString(" · ")
+            val status=when {
+                optionState?.loading==true -> context.getString(R.string.search_lyrics_loading)
+                optionState?.error!=null -> context.getString(R.string.search_source_retry,provider,context.getString(R.string.search_retry))
+                optionState?.plainTextOnly==true -> context.getString(R.string.search_only_plain)
+                else -> null
+            }
+            holder.detail.text=listOfNotNull(metadata.takeIf(String::isNotBlank),status).joinToString("\n")
+            holder.detail.visibility=if(holder.detail.text.isEmpty()) GONE else VISIBLE
+            holder.detail.maxLines=if(wordMode && status==null) 2 else Int.MAX_VALUE
+            holder.detail.ellipsize=if(wordMode) android.text.TextUtils.TruncateAt.END else null
+            holder.box.setOnClickListener {
+                val position=holder.bindingAdapterPosition
+                if(canOpen && position!=RecyclerView.NO_POSITION)
+                    differ.currentList.getOrNull(position)?.let(session::preview)
+            }
         }
         override fun onViewRecycled(holder: Row) {
             holder.box.animate().cancel()
@@ -584,6 +811,7 @@ internal class LyricsSourcePages(
     }
 
     fun dispose() {
+        disposed=true
         mountedPages.forEach(Page::finish)
         tabs.clearOnTabSelectedListeners()
     }

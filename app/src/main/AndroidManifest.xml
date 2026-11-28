@@ -58,6 +58,7 @@
 
         <activity
             android:name=".app.MainActivity"
+            android:configChanges="uiMode"
             android:exported="true">
 
             <intent-filter>
@@ -69,7 +70,8 @@
 
         <service
             android:name=".app.TaskRemovalWatcherService"
-            android:exported="false" />
+            android:exported="false"
+            android:stopWithTask="false" />
 
         <service
             android:name=".floating.FloatingLyricsService"

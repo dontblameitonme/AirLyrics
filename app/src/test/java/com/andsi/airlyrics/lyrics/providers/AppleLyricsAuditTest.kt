@@ -11,7 +11,6 @@ import org.json.JSONObject
 import org.junit.Assume.assumeTrue
 import org.junit.Test
 
-/** Opt-in offline audit of the production parser and display policy. */
 class AppleLyricsAuditTest {
 
     @Test
@@ -27,7 +26,6 @@ class AppleLyricsAuditTest {
         }
     }
 
-    /** Audits every subdirectory that holds a native.json, plus summary.md. */
     @Test
     fun auditDirectory() {
         val directory = System.getenv("AIRLYRICS_AUDIT_DIR")
@@ -93,7 +91,6 @@ class AppleLyricsAuditTest {
         val rows = plain.mapIndexed { index, line ->
             val side = trace?.optJSONObject(index)
             val start = side?.optLong("startMs") ?: line.timeMs
-            // Match occurrences in order: duplicate timestamps must not reuse another line.
             val occurrence = plain.take(index).count { it.timeMs == line.timeMs && it.text == line.text }
             val native = (0 until words.length()).mapNotNull { words.optJSONObject(it) }
                 .filter { it.optLong("start_ms") / 10 == line.timeMs / 10 && it.optString("text") == line.text }

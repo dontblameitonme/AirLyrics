@@ -10,8 +10,9 @@ import com.andsi.airlyrics.R
 import com.andsi.airlyrics.feedback.ToastAirFeedback
 import com.andsi.airlyrics.floating.FloatingLyricsService
 import com.andsi.airlyrics.floating.FloatingServiceNotification
-import com.andsi.airlyrics.floating.selectMediaSource
+import com.andsi.airlyrics.floating.FloatingServiceCommand
 import com.andsi.airlyrics.media.MediaNotificationListenerService
+import com.andsi.airlyrics.media.MediaSourceStore
 import java.util.Locale
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertSame
@@ -65,7 +66,7 @@ class ServiceLocaleTest {
         val media = Robolectric.buildService(MediaNotificationListenerService::class.java).create()
         try {
             val feedback = ToastAirFeedback(floating.get()) { true }
-            for ((mode, show, hidden) in listOf(
+            for ((mode, expectedShow, expectedHidden) in listOf(
                 Triple("zh-TW", "顯示", "已隱藏"),
                 Triple("zh-CN", "显示", "已隐藏"),
                 Triple("es", "Mostrar", "Oculto"),
@@ -75,11 +76,13 @@ class ServiceLocaleTest {
             )) {
                 LanguageSettingsStore.setMode(application, mode)
                 shadowOf(Looper.getMainLooper()).idle()
-                assertEquals(show, floating.get().getString(R.string.ui_show))
-                assertEquals(show, media.get().getString(R.string.ui_show))
-                assertEquals(hidden, notificationText())
+                assertEquals(expectedShow, floating.get().getString(R.string.ui_show))
+                assertEquals(expectedShow, media.get().getString(R.string.ui_show))
+                assertEquals(expectedHidden, notificationText())
                 feedback.showMessage(R.string.ui_show)
-                assertEquals(show, ShadowToast.getTextOfLatestToast())
+                val toastText = ShadowToast.getTextOfLatestToast()
+                @Suppress("KotlinMisorderedAssertEqualsArguments")
+                assertEquals(expectedShow, toastText)
                 assertEquals("Show", application.getString(R.string.ui_show))
             }
             feedback.dismiss()
@@ -92,13 +95,15 @@ class ServiceLocaleTest {
     @Test
     fun visibleOverlay_refreshesExistingStatusAndEmptyLyrics_afterLanguageSwitch() {
         ShadowSettings.setCanDrawOverlays(true)
+        MediaSourceStore.saveSelectedPackage(application, "player.locale")
         LanguageSettingsStore.setMode(application, "zh-TW")
         val controller = Robolectric.buildService(FloatingLyricsService::class.java).create()
         val service = controller.get()
         try {
             assertTrue(service.windowController.show())
             assertEquals(service.getString(R.string.ui_waiting_for_media_message), service.lyricsView?.text.toString())
-            service.selectMediaSource(null)
+            MediaSourceStore.saveSelectedPackage(application, null)
+            service.onStartCommand(FloatingServiceCommand.SyncMediaSource.toIntent(service), 0, 1)
             val traditionalStatus = service.lyricsView?.text.toString()
             LanguageSettingsStore.setMode(application, "en")
             shadowOf(Looper.getMainLooper()).idle()

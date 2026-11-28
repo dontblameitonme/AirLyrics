@@ -2,20 +2,23 @@ package com.andsi.airlyrics.ui.components
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.view.isGone
 
-/** Action groups fit text, swatches fit available width, and setting tiles keep fixed columns. */
 internal sealed interface GridColumnPolicy {
     data object Content : GridColumnPolicy
-    data object Fixed : GridColumnPolicy
-    data class Width(val minCellDp: Int) : GridColumnPolicy
+    data class Breakpoints(val minWidthsDp: List<Int>) : GridColumnPolicy
+    data class Width(
+        val minCellDp: Int,
+        val scaleWithFont: Boolean = true,
+        val preserveColumns: Boolean = false
+    ) : GridColumnPolicy
 }
 
-/** Reflows existing children without replacing views, callbacks or selection. */
 @SuppressLint("ViewConstructor")
 internal open class AdaptiveGridLayout(
     context: Context,
@@ -24,7 +27,8 @@ internal open class AdaptiveGridLayout(
     private val verticalGap: Int,
     private val comfortableLines: Int = 1,
     private val fillCells: Boolean = true,
-    private val columnPolicy: GridColumnPolicy = GridColumnPolicy.Content
+    private val columnPolicy: GridColumnPolicy = GridColumnPolicy.Content,
+    private val rowGravity: Int = Gravity.END
 ) : LinearLayout(context) {
     internal var columns: Int = 1
         private set
@@ -44,12 +48,24 @@ internal open class AdaptiveGridLayout(
         } else MeasureSpec.getSize(widthMeasureSpec)
         val available = (width - paddingLeft - paddingRight).coerceAtLeast(0)
         columns = maxColumns.coerceAtLeast(1)
-        if (columnPolicy != GridColumnPolicy.Fixed) columns = columns.coerceAtMost(children.size.coerceAtLeast(1))
-        if (columnPolicy is GridColumnPolicy.Width) {
-            val minWidth = columnPolicy.minCellDp * resources.displayMetrics.density *
-                resources.configuration.fontScale.coerceAtLeast(1f)
-            columns = ((available + horizontalGap) / (minWidth + horizontalGap)).toInt()
-                .coerceIn(1, columns)
+        if (columnPolicy == GridColumnPolicy.Content ||
+            (columnPolicy is GridColumnPolicy.Width && !columnPolicy.preserveColumns)
+        ) {
+            columns = columns.coerceAtMost(children.size.coerceAtLeast(1))
+        }
+        val density = resources.displayMetrics.density
+        val fontScale = resources.configuration.fontScale.coerceAtLeast(1f)
+        when (columnPolicy) {
+            is GridColumnPolicy.Width -> {
+                val minWidth = columnPolicy.minCellDp * density * if (columnPolicy.scaleWithFont) fontScale else 1f
+                columns = ((available + horizontalGap) / (minWidth + horizontalGap)).toInt()
+                    .coerceIn(1, columns)
+            }
+            is GridColumnPolicy.Breakpoints -> {
+                val supported = columnPolicy.minWidthsDp.count { available >= it * density * fontScale } + 1
+                columns = minOf(columns, supported)
+            }
+            GridColumnPolicy.Content -> Unit
         }
         fun measureColumns() {
             val cellWidth = ((available - horizontalGap * (columns - 1)) / columns).coerceAtLeast(0)
@@ -95,7 +111,13 @@ internal open class AdaptiveGridLayout(
         var y = paddingTop
         rows.forEach { row ->
             val rowWidth = row.sumOf { it.measuredWidth } + horizontalGap * (row.size - 1)
-            var offset = if (fillCells) 0 else (width - paddingLeft - paddingRight - rowWidth).coerceAtLeast(0)
+            val remaining = (width - paddingLeft - paddingRight - rowWidth).coerceAtLeast(0)
+            var offset = when {
+                fillCells -> 0
+                rowGravity == Gravity.CENTER_HORIZONTAL -> remaining / 2
+                rowGravity == Gravity.START -> 0
+                else -> remaining
+            }
             row.forEach { child ->
                 val x = if (layoutDirection == LAYOUT_DIRECTION_RTL) {
                     width - paddingRight - offset - child.measuredWidth

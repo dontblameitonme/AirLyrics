@@ -2,6 +2,7 @@ package com.andsi.airlyrics.ui.pages.settings
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
 import androidx.test.core.app.ApplicationProvider
@@ -26,7 +27,7 @@ class MascotArtTest {
             val encoded = context.assets.open("${layer.file}.png.b64").use { it.readBytes() }
             val png = Base64.getDecoder().decode(encoded)
             assertEquals(layer.file, 0x89, png[0].toInt() and 0xff)
-            assertEquals(layer.file, 6, png[25].toInt() and 0xff) // PNG RGBA color type
+            assertEquals(layer.file, 6, png[25].toInt() and 0xff)
             assertTrue(layer.file, png.size > 100)
         }
     }
@@ -35,7 +36,7 @@ class MascotArtTest {
         val art = MascotArt(ApplicationProvider.getApplicationContext())
         val rest = art.cloudMesh(0f, 0f, 0f).copyOf()
         val pulled = art.cloudMesh(40f, 24f, 0.07f)
-        val upper = ((4 * 9) + 3) * 2 // x=192, y=256, next to the left paw
+        val upper = ((4 * 9) + 3) * 2
         val lower = ((7 * 9) + 3) * 2
         val pawX = 40f * MascotArt.CLOUD_ATTACHMENT_FRACTION
         val pawY = (24f * MascotArt.CLOUD_ATTACHMENT_FRACTION) +
@@ -50,14 +51,21 @@ class MascotArtTest {
 
     @Test fun groundMeshKeepsTheSuppliedBodySilhouettes() {
         val art = MascotArt(ApplicationProvider.getApplicationContext())
-        for ((compression, layer) in listOf(
-            0f to MascotArt.Layer.GROUND_REST_BODY,
-            1f to MascotArt.Layer.GROUND_SQUASH_BODY,
+        for ((compression, fixture) in listOf(
+            0f to "mascot_cat_ground_rest_body",
+            1f to "mascot_cat_ground_squash_body",
         )) {
+            val encoded = checkNotNull(javaClass.getResourceAsStream("/mascot/$fixture.png.b64")) {
+                "Missing mascot reference: $fixture"
+            }.use { it.readBytes() }
+            val png = Base64.getDecoder().decode(encoded)
+            val reference = checkNotNull(BitmapFactory.decodeByteArray(
+                png, 0, png.size, BitmapFactory.Options().apply { inSampleSize = 2 }
+            ))
+            assertEquals(fixture, 512, reference.width)
+            assertEquals(fixture, 512, reference.height)
             val generated = Bitmap.createBitmap(512, 512, Bitmap.Config.ARGB_8888)
-            val reference = Bitmap.createBitmap(512, 512, Bitmap.Config.ARGB_8888)
             art.drawGroundBody(Canvas(generated), 1f, compression)
-            art.draw(Canvas(reference), layer)
             var intersection = 0
             var union = 0
             for (y in 80 until 420 step 4) for (x in 55 until 455 step 4) {

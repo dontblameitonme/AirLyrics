@@ -12,7 +12,6 @@ internal object LyricsFormatCatalog {
         val matchesContent: (String) -> Boolean
     )
 
-    // Structured formats are checked before permissive text formats.
     private val definitions = listOf(
         FormatDefinition(
             format = LyricsDocumentFormat.TTML,
@@ -29,6 +28,12 @@ internal object LyricsFormatCatalog {
                 "text/lrc"
             ),
             matchesContent = { content -> lrcTimedLineRegex.containsMatchIn(content) }
+        ),
+        FormatDefinition(
+            format = LyricsDocumentFormat.TXT,
+            extensions = setOf("txt"),
+            mimeTypes = emptySet(),
+            matchesContent = { false }
         )
     )
 

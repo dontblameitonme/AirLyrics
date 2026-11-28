@@ -37,13 +37,11 @@ object ChineseText {
     @Volatile
     private var loaded = false
 
-    /** Loads the conversion tables; safe to call repeatedly and from any thread. */
     fun ensureLoaded(context: Context) {
         if (loaded) return
         load { path -> context.assets.open(path) }
     }
 
-    /** Test hook: drop installed dictionaries so a test can load its own. */
     internal fun resetForTest() {
         synchronized(this) {
             loaded = false
@@ -52,7 +50,6 @@ object ChineseText {
         }
     }
 
-    /** Test hook: load the real dictionaries from a directory instead of the APK assets. */
     internal fun loadFromDirectory(directory: java.io.File) {
         load { path -> java.io.File(directory, path.substringAfterLast('/')).inputStream() }
     }
@@ -93,7 +90,6 @@ object ChineseText {
         }
     }
 
-    /** Test hook: install dictionaries without an Android [Context]. */
     internal fun installTableForTest(
         entries: Map<Char, Char>,
         variants: Map<Char, Char> = emptyMap(),
@@ -135,8 +131,6 @@ object ChineseText {
         if (original.isBlank() || translation.isBlank()) return false
         val left = comparisonForm(original)
         val right = comparisonForm(translation)
-        // Punctuation-only or annotation-only lines carry no comparable text; never treat two of
-        // them as the same sentence.
         return left.isNotEmpty() && right.isNotEmpty() && left == right
     }
 
@@ -161,31 +155,24 @@ object ChineseText {
         // the original text when there is no echo: callers use its length for timing.
         val compact = value.replace(Regex("\\s+"), "")
         val length = compact.length
-        // The repeated block must be at least two characters; single-character echoes ("想想")
-        // are ordinary words far more often than performance repeats.
-        for (unit in (length / 2) downTo if (hadBracket) 1 else 2) {
-            val tail = compact.substring(length - unit)
-            if (compact.regionMatches(length - 2 * unit, tail, 0, unit)) {
-                return compact.substring(0, length - unit)
+        val minimumRepeatLength = if (hadBracket) 1 else 2
+        for (repeatLength in (length / 2) downTo minimumRepeatLength) {
+            val tail = compact.substring(length - repeatLength)
+            if (compact.regionMatches(length - 2 * repeatLength, tail, 0, repeatLength)) {
+                return compact.substring(0, length - repeatLength)
             }
-            // The echo often repeats the tail behind a particle whose opening bracket was lost:
-            // "…是我們的阻礙" + "(的阻礙)" arrives as "…阻礙的阻礙".
-            if (length - 2 * unit - 1 >= 0) {
-                val particle = compact[length - unit - 1]
+            if (length - 2 * repeatLength - 1 >= 0) {
+                val particle = compact[length - repeatLength - 1]
                 if ((particle.code == 0x7684 || particle.code == 0x5730 || particle.code == 0x5F97) &&
-                    compact.regionMatches(length - 2 * unit - 1, tail, 0, unit)
+                    compact.regionMatches(length - 2 * repeatLength - 1, tail, 0, repeatLength)
                 ) {
-                    return compact.substring(0, length - unit - 1)
+                    return compact.substring(0, length - repeatLength - 1)
                 }
             }
         }
         return value
     }
 
-    /**
-     * Script and spacing normalisation without echo handling. Used for token-sized comparisons
-     * inside a line, where a trailing bracket belongs to the token rather than marking an echo.
-     */
     fun normalizedForm(text: String): String {
         var value = comparable(toSimplified(text))
         repeat(2) {
@@ -196,14 +183,7 @@ object ChineseText {
         return value
     }
 
-    /**
-     * Comparison-only form: simplified, script-folded, whitespace/punctuation removed, and the
-     * singer's echoed tail dropped. Cleaning comes before the echo scan so a space or bracket
-     * inside the echo ("…阻礙 的阻礙") cannot hide the repeat.
-     */
     fun comparisonForm(text: String): String {
-        // Strip the echo on the raw text first: it needs the brackets as evidence, and the
-        // comparison form itself treats brackets as punctuation.
         var value = comparable(toSimplified(stripPerformanceRepeat(text)))
         // Some simplified characters have their own mapping (么 -> 幺), so a single pass is not a
         // fixed point: converting a line and a segment that was already simplified could land on
@@ -214,24 +194,6 @@ object ChineseText {
             value = next
         }
         return value
-    }
-
-    /**
-     * Drops a trailing echo annotation from text that will be *shown*, but only when the
-     * parenthetical repeats the end of the line ("...睡得著 (睡得著)") or the line repeats its own
-     * tail ("...會繞會繞"). A genuine annotation such as "(Live)" stays.
-     */
-    fun withoutPerformanceEcho(text: String): String {
-        var value = text.trim()
-        val trailing = Regex("(.*?)\\s*[（(]([^（）()]{1,24})[）)]\\s*$").matchEntire(value)
-        if (trailing != null) {
-            val head = trailing.groupValues[1].trim()
-            val inner = comparable(trailing.groupValues[2])
-            if (head.isNotEmpty() && inner.isNotEmpty() && comparable(head).endsWith(inner)) {
-                value = head
-            }
-        }
-        return if (comparable(value).isNotEmpty()) value else text.trim()
     }
 
     private fun comparable(text: String): String {
@@ -248,15 +210,10 @@ object ChineseText {
         return stripped
     }
 
-    /**
-     * Characters that OpenCC's tw2s tables do not fold but that lyric translators regularly swap.
-     * Folding is symmetric on both sides and comparison-only, so the displayed text keeps the
-     * exact characters the lyric shipped with.
-     */
     private fun foldComparisonVariant(character: Char): Char = when (character.code) {
-        0x59B3 -> 0x4F60.toChar()   // 妳 -> 你
-        0x7942 -> 0x4ED6.toChar()   // 祂 -> 他
-        0x7260 -> 0x5B83.toChar()   // 牠 -> 它
+        0x59B3 -> 0x4F60.toChar()
+        0x7942 -> 0x4ED6.toChar()
+        0x7260 -> 0x5B83.toChar()
         0x8457 -> 0x7740.toChar()   // 著 -> 着 (lyric usage; tw2s only covers a few phrases)
         0x8367 -> 0x8424.toChar()   // 荧 -> 萤 (荧幕/萤幕 are the same word in different standards)
         else -> character
@@ -321,22 +278,11 @@ object ChineseText {
                 .toList()
         }
 
-    /** True when the text carries Han characters (Chinese script). */
-    fun containsHan(text: String): Boolean = text.any(::isHan)
-
-    /** True when the phrase-aware traditional→simplified conversion changes the text. */
     fun containsTraditional(text: String): Boolean = toSimplified(text) != text
 
-    /**
-     * How many Han characters would change under tw2s. Phrase protection still applies to the
-     * whole string ([containsTraditional]); this count only ranks two copies of the same line.
-     */
     fun traditionalCharacterCount(text: String): Int = text.count { character ->
         isHan(character) && toSimplified(character.toString()) != character.toString()
     }
-
-    /** True when the text has any alphabetic content at all. */
-    fun hasLetters(text: String): Boolean = text.any { it.isLetter() }
 
     private fun isHan(character: Char): Boolean {
         val code = character.code

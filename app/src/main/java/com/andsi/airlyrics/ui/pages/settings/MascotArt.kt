@@ -23,18 +23,13 @@ internal class MascotArt(context: Context) {
         CLOUD_LYRICS("mascot_cloud_lyrics"),
         CLOUD_COMPLETE("mascot_cloud_complete"),
         FACE_IDLE("mascot_face_idle"),
-        FACE_BLINK("mascot_face_blink"),
         FACE_HAPPY("mascot_face_happy"),
         FACE_SURPRISE("mascot_face_surprise"),
         FACE_SHY("mascot_face_shy"),
         PAW_LEFT("mascot_cat_paw_left"),
         PAW_RIGHT("mascot_cat_paw_right"),
-        HANG_PAWS("mascot_cat_hang_forepaws"),
         NOTES("mascot_music_notes"),
-        GROUND_REST_BODY("mascot_cat_ground_rest_body"),
         GROUND_REST_PAWS("mascot_cat_ground_rest_forepaws"),
-        GROUND_SQUASH_BODY("mascot_cat_ground_squash_body"),
-        GROUND_SQUASH_PAWS("mascot_cat_ground_squash_forepaws"),
         FACE_DIZZY("mascot_face_dizzy"),
         FACE_DIZZY_BASE("mascot_face_dizzy_base"),
         DIZZY_EYE_LEFT("mascot_eye_dizzy_left"),
@@ -75,10 +70,6 @@ internal class MascotArt(context: Context) {
         const val CLOUD_PAW_COMPRESSION_Y = 78f
     }
 
-    /**
-     * Keeps the cloud's upper edge close to the paws while its lower edge has more give.
-     * The same mapping is used for the cloud shape and its lyric marks.
-     */
     fun drawElasticCloud(canvas: Canvas, layer: Layer, pullX: Float, pullY: Float, compression: Float) {
         canvas.drawBitmapMesh(bitmap(layer), 8, 8, cloudMesh(pullX, pullY, compression), 0, null, 0, paint)
     }
@@ -100,7 +91,6 @@ internal class MascotArt(context: Context) {
         return mesh
     }
 
-    /** Maps the same hanging-body texture into the supplied ground rig; no pose crossfade. */
     fun drawGroundBody(canvas: Canvas, groundMix: Float, compression: Float, alpha: Float = 1f) {
         val mix = groundMix.coerceIn(0f, 1f)
         val q = compression.coerceIn(0f, 1f)
@@ -123,7 +113,6 @@ internal class MascotArt(context: Context) {
         paint.alpha = 255
     }
 
-    /** One paw texture follows both the airborne and ground anchors without doubled outlines. */
     fun drawGroundPaws(canvas: Canvas, groundMix: Float, compression: Float, alpha: Float = 1f) {
         val mix = groundMix.coerceIn(0f, 1f)
         val q = compression.coerceIn(0f, 1f) * mix
@@ -162,7 +151,6 @@ internal class MascotArt(context: Context) {
         }
     }
 
-    /** Pulls the lower half down while the head remains anchored to the grabbing hand. */
     fun drawSoftBody(canvas: Canvas, lift: Float, alpha: Float = 1f) {
         val t = lift.coerceIn(0f, 1f)
         for (row in 0..8) {

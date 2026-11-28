@@ -82,6 +82,43 @@ class MediaNotificationListenerServiceLifecycleTest {
         assertFalse(MediaNotificationListenerService.isConnected())
     }
 
+    @Test
+    fun scheduleCacheMaintenance_cancelsLegacyPeriodicJobInsteadOfScheduling() {
+        val scheduler = context.getSystemService(android.app.job.JobScheduler::class.java)!!
+        val legacyJob = android.app.job.JobInfo.Builder(
+            7301,
+            android.content.ComponentName(context, com.andsi.airlyrics.lyrics.storage.SpicyCacheCleanupService::class.java)
+        ).setPeriodic(24 * 60 * 60 * 1000L).build()
+        scheduler.schedule(legacyJob)
+        assertTrue(scheduler.allPendingJobs.any { it.id == 7301 })
+
+        com.andsi.airlyrics.lyrics.storage.LyricsStorage.scheduleCacheMaintenance(context)
+
+        assertFalse(scheduler.allPendingJobs.any { it.id == 7301 })
+    }
+
+    @Test
+    fun mainActivity_onStopWithoutFloatingDemand_releasesImmediatelyAndStopsWatcher() {
+        val app = context as android.app.Application
+        var releases = 0
+        NotificationListenerDemand.releaseAction = { releases++ }
+
+        val controller = org.robolectric.Robolectric.buildActivity(com.andsi.airlyrics.app.MainActivity::class.java)
+            .setup()
+        assertTrue(NotificationListenerDemand.isNeeded())
+
+        controller.stop()
+
+        assertFalse(NotificationListenerDemand.isNeeded())
+        assertEquals(1, releases)
+        val stopped = org.robolectric.Shadows.shadowOf(app).nextStoppedService
+        assertEquals(
+            com.andsi.airlyrics.app.TaskRemovalWatcherService::class.java.name,
+            stopped?.component?.className
+        )
+        controller.destroy()
+    }
+
     private fun createService(): MediaNotificationListenerService {
         return Robolectric.buildService(MediaNotificationListenerService::class.java)
             .create()

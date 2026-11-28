@@ -34,14 +34,13 @@ import com.andsi.airlyrics.app.workflow.MainLyricsWorkflow
 import com.andsi.airlyrics.app.workflow.MainDisplayScopeWorkflow
 import com.andsi.airlyrics.feedback.AirFeedback
 import com.andsi.airlyrics.feedback.ToastAirFeedback
-import com.andsi.airlyrics.floating.FloatingWindowRuntimeState
 import com.andsi.airlyrics.floating.FloatingWindowStateBroadcast
-import com.andsi.airlyrics.i18n.lyrics.localizedLyricsLookupMessage
 import com.andsi.airlyrics.lyrics.importer.plainLyricsImportFormatErrorMessage
 import com.andsi.airlyrics.lyrics.importer.wordByWordLyricsImportFormatErrorMessage
 import com.andsi.airlyrics.lyrics.storage.LyricsStorage
 import com.andsi.airlyrics.settings.store.AppSettingsStore
 import com.andsi.airlyrics.settings.store.DisplayScopeStore
+import com.andsi.airlyrics.settings.store.FloatingLyricsFontStore
 import com.andsi.airlyrics.settings.store.QuickFloatingStore
 import com.andsi.airlyrics.settings.store.ThemeSettingsStore
 import com.andsi.airlyrics.ui.components.showAirInfoDialog
@@ -58,7 +57,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
-/** Main-screen composition root and lifecycle orchestrator. */
 internal class MainGraph(
     internal val activity: MainActivity,
     internal val viewModel: MainViewModel
@@ -131,16 +129,13 @@ internal class MainGraph(
     val mediaSourceController: MediaSourceController by lazy {
         MediaSourceController(
             context = activity,
-            floatingSourceNotifier = { packageName ->
-                floatingController.notifySourceChangedIfVisible(packageName)
-            }
+            floatingSourceNotifier = { floatingController.notifySourceChangedIfVisible() }
         )
     }
     val uiActions: MainUiActions by lazy { createMainUiActions() }
     val lyricsWorkflow: MainLyricsWorkflow by lazy { MainLyricsWorkflow(this) }
     val displayScopeWorkflow: MainDisplayScopeWorkflow by lazy { MainDisplayScopeWorkflow(this) }
 
-    /** Owns only the refresh-button feedback sequence exposed through MainUiHost. */
     val mediaRefreshHandler: Handler by lazy { Handler(Looper.getMainLooper()) }
 
     private val receivers: MainReceivers by lazy {
@@ -169,6 +164,7 @@ internal class MainGraph(
         viewModel.refreshForegroundState()
         uiHost.applySystemBarsTheme()
         registerBackNavigationCallback()
+        uiHost.bindAppUpdates()
         activity.setContentView(mainHandRenderer.createMainView())
         uiHost.applySystemBarsTheme()
         uiInvalidator.rebuildCurrentPage()
@@ -252,7 +248,6 @@ internal class MainGraph(
                     }
                 }
             } catch (_: LifecycleDestroyedException) {
-                // The UI owner went away before this result could be delivered.
             }
         }
     }
@@ -284,8 +279,7 @@ internal class MainGraph(
 
     private fun handleFloatingStateChanged(intent: Intent) {
         if (!canRenderUi()) return
-        val windowState = FloatingWindowStateBroadcast.readState(intent) ?: return
-        FloatingWindowRuntimeState.update(windowState)
+        if (FloatingWindowStateBroadcast.readState(intent) == null) return
         syncForegroundState()
     }
 
@@ -315,7 +309,7 @@ internal class MainGraph(
     }
 
     fun toggleFloatingFromNav() {
-        pendingQuickFloatingTarget = !state.quickFloatingDesiredVisible
+        pendingQuickFloatingTarget = !QuickFloatingStore.isDesiredVisible(activity)
         val outcome = floatingController.toggleLyrics()
         if (outcome != FloatingVisibilityOutcome.SUCCESS) pendingQuickFloatingTarget = null
         handleFloatingVisibilityOutcome(outcome)
@@ -392,22 +386,12 @@ internal class MainGraph(
     fun copyLyricsDirectory() {
         val path = viewModel.lyricsDirectoryPath()
         val clipboard = activity.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        // The nullable getter and non-null setter make primaryClip read-only in Kotlin.
+        @Suppress("UsePropertyAccessSyntax")
         clipboard.setPrimaryClip(
             ClipData.newPlainText(activity.getString(R.string.ui_lyrics_save_folder), path)
         )
         feedback.showMessage(R.string.ui_lyrics_save_folder_copied)
-    }
-
-    fun deleteSavedLyrics(
-        item: LyricsStorage.LocalLyricsItem,
-        onCompleted: (Boolean) -> Unit,
-        dispatchCompletion: (() -> Unit) -> Unit = { it() }
-    ) {
-        val deletion = viewModel.deleteSavedLyricsItem(item)
-        activity.lifecycleScope.launch {
-            val deleted = deletion.await()
-            dispatchCompletion { if (canRenderUi()) onCompleted(deleted) }
-        }
     }
 
     fun scheduleMediaPageRefresh() {
@@ -574,8 +558,6 @@ internal class MainGraph(
                     message = message
                 )
             }
-            is MainUiEffect.ShowLyricsLookupError ->
-                feedback.showError(activity.localizedLyricsLookupMessage(effect.error))
             is MainUiEffect.ShowLyricsImportChoices ->
                 lyricsWorkflow.showImportLyricsDialog(
                     target = effect.target,
@@ -583,6 +565,12 @@ internal class MainGraph(
                     wordByWordImportEnabled = effect.wordByWordImportEnabled
                 )
             is MainUiEffect.FloatingFontImported -> {
+                if (uiHost.interactions.panel == com.andsi.airlyrics.ui.state.FloatingPanelId.FONT) {
+                    val imported = FloatingLyricsFontStore.font(activity, effect.fontId)
+                    val pageId = imported?.collectionId ?: effect.fontId
+                    uiHost.interactions.write("panel.font") { putString("font_id", pageId) }
+                    uiHost.floatingPageRefs?.refreshFonts?.invoke(pageId)
+                }
                 floatingController.notifyStyleChanged()
                 feedback.showMessage(
                     activity.getString(R.string.ui_font_import_success, effect.displayName)

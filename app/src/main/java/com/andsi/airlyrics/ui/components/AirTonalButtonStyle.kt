@@ -1,5 +1,6 @@
 package com.andsi.airlyrics.ui.components
 
+import android.content.Context
 import android.graphics.drawable.GradientDrawable
 import android.view.View
 import android.widget.TextView
@@ -7,20 +8,20 @@ import androidx.core.graphics.ColorUtils
 import com.andsi.airlyrics.core.model.ButtonStyle
 import com.andsi.airlyrics.design.tokens.AirUiTokens
 import com.andsi.airlyrics.ui.model.MainUiHost
-import com.andsi.airlyrics.ui.theme.colorAccent
-import com.andsi.airlyrics.ui.theme.colorAccentLight
-import com.andsi.airlyrics.ui.theme.colorDanger
+import com.andsi.airlyrics.ui.theme.AirLyricsPalette
+import com.andsi.airlyrics.ui.theme.AirLyricsTheme
+import com.andsi.airlyrics.ui.theme.appearancePreferences
 import com.andsi.airlyrics.ui.theme.colorOnAccent
-import com.andsi.airlyrics.ui.theme.colorStroke
-import com.andsi.airlyrics.ui.theme.colorSurfaceLight
-import com.andsi.airlyrics.ui.theme.colorText
 import com.andsi.airlyrics.ui.theme.colorTextStrong
+import com.andsi.airlyrics.ui.theme.bindAppearance
+import kotlin.math.roundToInt
 
 internal enum class AirTonalButtonTone {
     PRIMARY,
     DEFAULT,
     SELECTED,
     SOURCE_SELECTED,
+    SUCCESS,
     DANGER
 }
 
@@ -29,7 +30,18 @@ internal data class AirTonalButtonStyle(
     val strokeColor: Int,
     val textColor: Int,
     val strokeWidthDp: Int
-)
+) {
+    fun interpolate(target: AirTonalButtonStyle, amount: Float): AirTonalButtonStyle {
+        if (amount <= 0f) return this
+        if (amount >= 1f) return target
+        return AirTonalButtonStyle(
+            ColorUtils.blendARGB(fillColor, target.fillColor, amount),
+            ColorUtils.blendARGB(strokeColor, target.strokeColor, amount),
+            ColorUtils.blendARGB(textColor, target.textColor, amount),
+            (strokeWidthDp + (target.strokeWidthDp - strokeWidthDp) * amount).roundToInt(),
+        )
+    }
+}
 
 private data class AirTonalButtonToneSpec(
     val fillTint: Float,
@@ -38,60 +50,87 @@ private data class AirTonalButtonToneSpec(
     val strokeWidthDp: Int
 )
 
-/** One shared resolver for the current tonal look and the pre-polish solid look. */
 internal fun MainUiHost.airTonalButtonStyle(
     tone: AirTonalButtonTone,
-    buttonStyle: ButtonStyle = buttonStyle()
+    buttonStyle: ButtonStyle? = null,
+): AirTonalButtonStyle {
+    val frame = appearance.frame
+    fun style(mode: ButtonStyle) = frame.palette.airTonalButtonStyle(tone, mode, isDarkTheme(), frame.darkFraction)
+    if (buttonStyle != null) return style(buttonStyle)
+    val solid = frame.solidButtonFraction
+    return when (solid) {
+        0f -> style(ButtonStyle.TRANSPARENT)
+        1f -> style(ButtonStyle.SOLID)
+        else -> style(ButtonStyle.TRANSPARENT).interpolate(style(ButtonStyle.SOLID), solid)
+    }
+}
+
+internal fun Context.airTonalButtonStyle(tone: AirTonalButtonTone): AirTonalButtonStyle {
+    val (dark, accent, buttonStyle) = appearancePreferences()
+    return AirLyricsTheme.palette(dark, accent).airTonalButtonStyle(tone, buttonStyle, dark)
+}
+
+internal fun AirLyricsPalette.airTonalButtonStyle(
+    tone: AirTonalButtonTone,
+    buttonStyle: ButtonStyle,
+    isDark: Boolean,
+    darkFraction: Float = if (isDark) 1f else 0f
 ): AirTonalButtonStyle = when (buttonStyle) {
     ButtonStyle.SOLID -> solidButtonStyle(tone)
-    ButtonStyle.TRANSPARENT -> transparentButtonStyle(tone)
+    ButtonStyle.TRANSPARENT -> transparentButtonStyle(tone, darkFraction)
 }
 
-private fun MainUiHost.solidButtonStyle(tone: AirTonalButtonTone): AirTonalButtonStyle = when (tone) {
+private fun AirLyricsPalette.solidButtonStyle(tone: AirTonalButtonTone): AirTonalButtonStyle = when (tone) {
     AirTonalButtonTone.PRIMARY -> AirTonalButtonStyle(
-        colorAccent, colorAccent, colorOnAccent, 0
+        accent, accent, onAccent, 0
     )
     AirTonalButtonTone.DEFAULT -> AirTonalButtonStyle(
-        colorSurfaceLight, colorStroke, colorText, AirUiTokens.Stroke.Hairline
+        surfaceLight, stroke, text, AirUiTokens.Stroke.Hairline
     )
     AirTonalButtonTone.SELECTED -> AirTonalButtonStyle(
-        colorAccent, colorAccentLight, colorOnAccent, AirUiTokens.Stroke.Hairline
+        accent, accentLight, onAccent, AirUiTokens.Stroke.Hairline
     )
     AirTonalButtonTone.SOURCE_SELECTED -> AirTonalButtonStyle(
-        colorAccent, colorAccentLight, colorOnAccent, AirUiTokens.Stroke.Selected
+        accent, accentLight, onAccent, AirUiTokens.Stroke.Selected
+    )
+    AirTonalButtonTone.SUCCESS -> AirTonalButtonStyle(
+        accentSoft, accentSoft, onAccent, 0
     )
     AirTonalButtonTone.DANGER -> AirTonalButtonStyle(
-        colorSurfaceLight, colorDanger, colorDanger, AirUiTokens.Stroke.Hairline
+        surfaceLight, danger, danger, AirUiTokens.Stroke.Hairline
     )
 }
 
-private fun MainUiHost.transparentButtonStyle(tone: AirTonalButtonTone): AirTonalButtonStyle {
-    val dark = isDarkTheme()
+private fun AirLyricsPalette.transparentButtonStyle(tone: AirTonalButtonTone, darkFraction: Float): AirTonalButtonStyle {
+    fun shade(light: Float, dark: Float) = light + (dark - light) * darkFraction
     val spec = when (tone) {
         AirTonalButtonTone.PRIMARY, AirTonalButtonTone.DEFAULT -> AirTonalButtonToneSpec(
-            if (dark) AirUiTokens.Button.DefaultFillDark else AirUiTokens.Button.DefaultFillLight,
-            if (dark) AirUiTokens.Button.DefaultStrokeDark else AirUiTokens.Button.DefaultStrokeLight,
-            colorTextStrong,
+            shade(AirUiTokens.Button.DefaultFillLight, AirUiTokens.Button.DefaultFillDark),
+            shade(AirUiTokens.Button.DefaultStrokeLight, AirUiTokens.Button.DefaultStrokeDark),
+            textStrong,
             AirUiTokens.Stroke.Hairline
         )
-        AirTonalButtonTone.SELECTED, AirTonalButtonTone.SOURCE_SELECTED -> AirTonalButtonToneSpec(
-            if (dark) AirUiTokens.Button.SelectedFillDark else AirUiTokens.Button.SelectedFillLight,
-            if (dark) AirUiTokens.Button.SelectedStrokeDark else AirUiTokens.Button.SelectedStrokeLight,
-            colorTextStrong,
+        AirTonalButtonTone.SELECTED, AirTonalButtonTone.SOURCE_SELECTED, AirTonalButtonTone.SUCCESS -> AirTonalButtonToneSpec(
+            shade(AirUiTokens.Button.SelectedFillLight, AirUiTokens.Button.SelectedFillDark),
+            shade(AirUiTokens.Button.SelectedStrokeLight, AirUiTokens.Button.SelectedStrokeDark),
+            textStrong,
             AirUiTokens.Stroke.Selected
         )
         AirTonalButtonTone.DANGER -> AirTonalButtonToneSpec(
-            if (dark) AirUiTokens.Button.DangerFillDark else AirUiTokens.Button.DangerFillLight,
+            shade(AirUiTokens.Button.DangerFillLight, AirUiTokens.Button.DangerFillDark),
             AirUiTokens.Button.DangerStroke,
-            colorDanger,
+            danger,
             AirUiTokens.Stroke.Hairline
         )
     }
-    val tintColor = if (tone == AirTonalButtonTone.DANGER) colorDanger else colorAccent
-    val baseColor = colorSurfaceLight
+    val tintColor = when (tone) {
+        AirTonalButtonTone.DANGER -> danger
+        AirTonalButtonTone.SUCCESS -> accentSoft
+        else -> accent
+    }
     return AirTonalButtonStyle(
-        fillColor = ColorUtils.blendARGB(baseColor, tintColor, spec.fillTint),
-        strokeColor = ColorUtils.blendARGB(colorStroke, tintColor, spec.strokeTint),
+        fillColor = ColorUtils.blendARGB(surfaceLight, tintColor, spec.fillTint),
+        strokeColor = ColorUtils.blendARGB(stroke, tintColor, spec.strokeTint),
         textColor = spec.textColor,
         strokeWidthDp = spec.strokeWidthDp
     )
@@ -101,21 +140,41 @@ internal fun MainUiHost.styleAirTonalButton(
     view: View,
     tone: AirTonalButtonTone = AirTonalButtonTone.DEFAULT,
     radiusDp: Int = AirUiTokens.Radius.Md,
-    buttonStyle: ButtonStyle = buttonStyle(),
-    selectionOutline: Boolean = false
+    buttonStyle: ButtonStyle? = null,
+) {
+    bindAppearance(view) {
+        applyAirTonalButtonStyle(it, tone, radiusDp, buttonStyle)
+    }
+}
+
+internal fun MainUiHost.applyAirTonalButtonStyle(
+    view: View,
+    tone: AirTonalButtonTone = AirTonalButtonTone.DEFAULT,
+    radiusDp: Int = AirUiTokens.Radius.Md,
+    buttonStyle: ButtonStyle? = null,
+    selectionOutlineAmount: Float = 0f,
 ) {
     val style = airTonalButtonStyle(tone, buttonStyle)
-    view.background = GradientDrawable().apply {
-        cornerRadius = dp(radiusDp).toFloat()
-        setColor(style.fillColor)
-        if (selectionOutline) {
-            setStroke(
-                dp(AirUiTokens.Stroke.Selected),
-                if (buttonStyle == ButtonStyle.SOLID) colorOnAccent else colorTextStrong
-            )
-        } else if (style.strokeWidthDp > 0) {
-            setStroke(dp(style.strokeWidthDp), style.strokeColor)
-        }
-    }
+    val visual = if (selectionOutlineAmount > 0f) {
+        style.interpolate(
+            style.copy(
+                strokeColor = if (buttonStyle == ButtonStyle.SOLID) colorOnAccent else colorTextStrong,
+                strokeWidthDp = AirUiTokens.Stroke.Selected,
+            ),
+            selectionOutlineAmount,
+        )
+    } else style
+    applyAirTonalButtonStyle(view, visual, radiusDp)
+}
+
+internal fun MainUiHost.applyAirTonalButtonStyle(
+    view: View,
+    style: AirTonalButtonStyle,
+    radiusDp: Int = AirUiTokens.Radius.Md,
+) {
+    val shape = (view.background as? GradientDrawable) ?: GradientDrawable().also { view.background = it }
+    shape.cornerRadius = dp(radiusDp).toFloat()
+    shape.setColor(style.fillColor)
+    shape.setStroke(dp(style.strokeWidthDp), style.strokeColor)
     (view as? TextView)?.setTextColor(style.textColor)
 }

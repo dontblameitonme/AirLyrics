@@ -10,6 +10,7 @@ import android.text.style.StyleSpan
 import android.widget.TextView
 import com.andsi.airlyrics.core.color.AirColorUtils
 import com.andsi.airlyrics.ui.model.MainUiHost
+import com.andsi.airlyrics.core.model.FloatingLyricsTextSize
 import com.andsi.airlyrics.core.model.LyricsContentDisplayMode
 import com.andsi.airlyrics.core.model.LyricsScriptPreference
 import com.andsi.airlyrics.core.text.LyricsDisplayPolicy
@@ -39,21 +40,24 @@ internal fun MainUiHost.floatingSectionTitle(title: CharSequence): TextView {
     }
 }
 
-/**
- * Maps the real floating-window size to a stable thumbnail size. More visible
- * lyric blocks use a smaller range so changing the setting never takes over the page.
- */
 internal fun previewTextSizeSp(
     textSizeSp: Float,
     lineMode: LyricsLineDisplayMode
 ): Float {
-    val progress = ((textSizeSp.coerceIn(14f, 56f) - 14f) / (56f - 14f))
+    val size = FloatingLyricsTextSize.normalize(textSizeSp)
+    val legacyMinSp = 14f
     val (previewMin, previewMax) = when (lineMode) {
         LyricsLineDisplayMode.CURRENT_ONLY -> 16f to 30f
         LyricsLineDisplayMode.PREVIOUS_AND_CURRENT,
         LyricsLineDisplayMode.CURRENT_AND_NEXT -> 14f to 24f
         LyricsLineDisplayMode.PREVIOUS_CURRENT_NEXT -> 12f to 20f
     }
+    if (size < legacyMinSp) {
+        val minSp = FloatingLyricsTextSize.MIN_SP.toFloat()
+        val progress = (size - minSp) / (legacyMinSp - minSp)
+        return minSp + (previewMin - minSp) * progress
+    }
+    val progress = (size - legacyMinSp) / (FloatingLyricsTextSize.MAX_SP - legacyMinSp)
     return previewMin + (previewMax - previewMin) * progress
 }
 
@@ -61,9 +65,8 @@ internal fun alphaToOpacityPercent(alpha: Int): Int {
     return (alpha.coerceIn(0, 255) * 100f / 255f).roundToInt()
 }
 
-/** Compact tile value; the expanded controls still show each RGB channel. */
 internal fun compactColorSummary(color: Int): String =
-    String.format(Locale.ROOT, "#%06X · A%d", color and 0x00FFFFFF, Color.alpha(color))
+    String.format(Locale.ROOT, "#%06X", color and 0x00FFFFFF)
 
 internal fun opacityPercentToAlpha(percent: Int): Int {
     return (percent.coerceIn(0, 100) * 255f / 100f).roundToInt()

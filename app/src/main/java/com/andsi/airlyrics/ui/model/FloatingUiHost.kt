@@ -1,6 +1,6 @@
 package com.andsi.airlyrics.ui.model
 
-import com.andsi.airlyrics.core.model.WordByWordAnimationMode
+import android.view.View
 import android.widget.LinearLayout
 import android.widget.TextView
 import com.andsi.airlyrics.core.model.FloatingLyricsPreset
@@ -9,11 +9,19 @@ import com.andsi.airlyrics.core.model.LyricsContentDisplayMode
 import com.andsi.airlyrics.core.model.LyricsScriptPreference
 import com.andsi.airlyrics.core.model.LyricsLineDisplayMode
 import com.andsi.airlyrics.core.model.LyricsSwitchAnimationMode
+import com.andsi.airlyrics.core.model.WordByWordAnimationMode
+import com.andsi.airlyrics.ui.components.SettingsUndoAction
+import com.andsi.airlyrics.ui.pages.floating.FontPanelOperations
+import kotlinx.coroutines.flow.Flow
 
 internal data class FloatingFocusBubbleHandle(
     val view: LinearLayout,
     val rebuildContent: () -> Unit,
-    val updateResetAction: (Boolean, Boolean) -> Unit
+    val updateActions: (Boolean, SettingsUndoAction?) -> Unit,
+    val animateUndo: () -> Unit,
+    val finishUndoAnimation: () -> Unit,
+    val updateNavigation: (String?, (() -> Unit)?) -> Unit = { _, _ -> },
+    val updateHeaderAction: (View?, Boolean) -> Unit = { _, _ -> }
 )
 
 internal data class FloatingPreviewHighlightProgress(
@@ -32,15 +40,21 @@ internal interface FloatingUiHost {
         subtitle: String,
         onReset: (() -> Unit)?,
         onClose: () -> Unit,
+        onUndo: (() -> Unit)? = null,
+        onInteraction: (() -> Unit)? = null,
         content: LinearLayout.() -> Unit
     ): FloatingFocusBubbleHandle
 
     fun floatingStyle(): FloatingLyricsStyle
     fun floatingStyleDefaults(preset: String): FloatingLyricsStyle
     fun floatingPresets(): List<FloatingLyricsPreset>
+    val floatingFontOperations: FontPanelOperations
     fun floatingCustomFontName(): String?
-    fun hasFloatingCustomFont(): Boolean
     fun selectFloatingFontFile()
+    val floatingColorSwatchChanges: Flow<Long>
+    fun floatingColorSwatches(): List<Int>
+    fun saveFloatingColorSwatch(color: Int): Boolean
+    fun removeFloatingColorSwatch(color: Int): Boolean
     fun isFloatingPreviewExpanded(): Boolean
     fun setFloatingPreviewExpanded(expanded: Boolean)
     fun floatingDisplaySummary(): String
@@ -55,15 +69,22 @@ internal interface FloatingUiHost {
     fun hasUsageStatsAccess(): Boolean
     fun floatingPreviewText(text: CharSequence, style: FloatingLyricsStyle): TextView
     fun updateFloatingPreviewText(view: TextView, text: CharSequence)
+    fun syncFloatingPreviewVisibility(view: TextView, visible: Boolean)
     fun hasAnimatedFloatingPreviewHighlight(view: TextView): Boolean
-    fun animateFloatingPreviewText(view: TextView, durationMs: Long, offsetY: Float, scale: Float)
+    fun animateFloatingPreviewText(view: TextView, durationMs: Long)
     fun classicPreviewProgressForLine(lineText: String): (Long) -> FloatingPreviewHighlightProgress
     fun applyAnimatedFloatingPreviewHighlight(
         text: android.text.SpannableStringBuilder,
         currentLine: String,
         start: Int,
-        color: Int
+        color: Int,
+        classic: Boolean = false
     )
+    fun applyAnimatedFloatingPreviewLine(
+        text: android.text.SpannableStringBuilder,
+        start: Int, end: Int, lineOffset: Int, partIndex: Int, color: Int, animated: Boolean = true
+    )
+    fun updateFloatingPreviewPlayback(view: TextView, positionMs: Long)
     fun TextView.applyFloatingPreviewStyle(style: FloatingLyricsStyle)
     fun applyFloatingPreset(preset: String)
     fun applyFloatingStyle(style: FloatingLyricsStyle)
@@ -73,6 +94,7 @@ internal interface FloatingUiHost {
     fun applyFloatingBackgroundColor(color: Int, refreshPage: Boolean = true)
     fun applyFloatingBackgroundEnabled(enabled: Boolean)
     fun applyFloatingBackgroundAlpha(alpha: Int)
+    fun applyFloatingBackgroundBlurPercent(percent: Int)
     fun applyFloatingGravity(gravity: Int)
     fun applyFloatingShadowRadius(radius: Float)
     fun applyFloatingShadowColor(color: Int)

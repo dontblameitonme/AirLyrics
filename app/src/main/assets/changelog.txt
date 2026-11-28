@@ -1,3 +1,47 @@
+v1.2.11 - 2026-11-27
+
+Added
+- Edit a song's lyrics all at once.
+- Copy lyrics or translations from search previews.
+- Blur the floating window background on supported devices.
+- Tap the version number in About for release notes and in-app updates.
+
+Improved
+- Import TTC fonts and use floating text as small as 4 sp.
+- Adjust narrow and wide layouts, lyrics search transitions, and floating settings.
+- Update the layout of the font and font color settings.
+- Reuse saved swatches across color settings.
+- Adjust Undo behavior and layout.
+
+Changed
+- Remove two lyric transitions.
+
+
+v1.2.10 - 2026-11-11
+
+Added
+- Search word-by-word lyrics from NetEase Cloud Music, Kugou, and QQ Music.
+
+Improved
+- Adjust the lyrics search layout and move the source button.
+- Show loading feedback in the Display scope app picker.
+
+
+v1.2.9 - 2026-11-07
+
+Added
+- Edit word-by-word lyrics, including word text and timing.
+- Import, save, and edit plain text lyrics (no floating display).
+- Search Spicy Lyrics by Spotify track link or ID.
+
+Improved
+- Add lyric glow controls and smoother Spicy animations.
+- Add an interactive cat to the About page (I don't know why I made this either).
+
+Fixed
+- Fix many small issues.
+
+
 v1.2.8 - 2026-11-03
 
 Added

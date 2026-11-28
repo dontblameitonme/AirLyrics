@@ -5,12 +5,6 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import com.andsi.airlyrics.lyrics.importer.LyricsFormatCatalog
 
-/**
- * Owns ActivityResult launchers for MainActivity.
- *
- * This keeps Android callback registration out of MainActivity while preserving
- * the existing handwritten UI and import/permission behavior.
- */
 internal class MainLaunchers(
     activity: AppCompatActivity,
     private val onLyricsFileResult: (Uri?) -> Unit,
@@ -30,6 +24,9 @@ internal class MainLaunchers(
     private val floatingFontMimeTypes = arrayOf(
         "font/ttf",
         "font/otf",
+        "font/collection",
+        "application/x-font-ttc",
+        "font/sfnt",
         "application/font-sfnt",
         "application/x-font-ttf",
         "application/x-font-truetype",

@@ -17,7 +17,6 @@ import android.media.session.MediaController
 import android.os.Build
 import android.view.View
 import android.view.ViewGroup
-import android.view.animation.DecelerateInterpolator
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -27,9 +26,14 @@ import androidx.core.graphics.drawable.toDrawable
 import androidx.core.view.WindowCompat
 import com.andsi.airlyrics.app.interaction.LyricsReadKind
 import com.andsi.airlyrics.app.interaction.LyricsReadSnapshot
+import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
 import kotlinx.coroutines.launch
+import com.andsi.airlyrics.BuildConfig
 import com.andsi.airlyrics.R
+import com.andsi.airlyrics.app.update.AppUpdateModel
 import com.andsi.airlyrics.app.MainGraph
 import com.andsi.airlyrics.app.platform.AppNightMode
 import com.andsi.airlyrics.app.render.MainActivityViewRefs
@@ -60,11 +64,13 @@ import com.andsi.airlyrics.media.displayText
 import com.andsi.airlyrics.media.toSongIdentity
 import com.andsi.airlyrics.settings.store.AppSettingsStore
 import com.andsi.airlyrics.settings.store.DisplayScopeStore
+import com.andsi.airlyrics.settings.store.FloatingColorSwatchStore
 import com.andsi.airlyrics.settings.store.FloatingLyricsStyleStore
 import com.andsi.airlyrics.settings.store.FloatingLyricsFontStore
 import com.andsi.airlyrics.settings.store.LyricsOffsetStore
 import com.andsi.airlyrics.settings.store.LyricsSettingsStore
 import com.andsi.airlyrics.settings.store.ThemeSettingsStore
+import com.andsi.airlyrics.ui.model.AppUpdateUi
 import com.andsi.airlyrics.ui.model.CurrentLyricsUiState
 import com.andsi.airlyrics.ui.model.CurrentMediaUiInfo
 import com.andsi.airlyrics.ui.model.FloatingFocusBubbleHandle
@@ -75,7 +81,6 @@ import com.andsi.airlyrics.ui.model.LanguageOptionUiItem
 import com.andsi.airlyrics.ui.model.LanguageSettingsUiState
 import com.andsi.airlyrics.ui.model.LocalLyricsUiItem
 import com.andsi.airlyrics.ui.model.LocalLyricsUiChange
-import com.andsi.airlyrics.ui.model.LyricsDeleteMode
 import com.andsi.airlyrics.ui.model.LyricsSettingsUiState
 import com.andsi.airlyrics.ui.model.MainUiActions
 import com.andsi.airlyrics.ui.model.MainUiHost
@@ -86,14 +91,16 @@ import com.andsi.airlyrics.ui.model.OptionItem
 import com.andsi.airlyrics.ui.model.RecentLyricsUiState
 import com.andsi.airlyrics.ui.model.SavedLyricsUiState
 import com.andsi.airlyrics.ui.navigation.Page
+import com.andsi.airlyrics.ui.navigation.SettingsSubPage
+import com.andsi.airlyrics.ui.theme.bindAppearance
 import com.andsi.airlyrics.ui.pages.floating.FloatingPageTokens
+import com.andsi.airlyrics.ui.pages.floating.FontPanelOperations
 import com.andsi.airlyrics.ui.pages.floating.previewTextSizeSp
 import com.andsi.airlyrics.ui.refs.FloatingPageRefs
 import com.andsi.airlyrics.ui.theme.colorBackground
 import com.andsi.airlyrics.ui.widgets.WaterTabHighlightView
 import kotlin.math.roundToInt
 
-/** Bridges handwritten main UI helpers to the UI-facing host boundary. */
 internal class MainActivityUiHost(
     private val graph: MainGraph,
 ) : MainUiHost(graph.activity, { graph.state }) {
@@ -113,6 +120,18 @@ internal class MainActivityUiHost(
     }
     override val interactions get() = graph.viewModel.interactions
     override val mascotSession get() = graph.viewModel.mascotSession
+    override var appUpdates: AppUpdateUi? = null
+        private set
+
+    fun bindAppUpdates() {
+        // The generated installer flag can differ between build variants.
+        @Suppress("SimplifyBooleanWithConstants")
+        if (!BuildConfig.APP_UPDATE_INSTALLER_ENABLED || (appUpdates != null)) return
+        val model = ViewModelProvider(activity, viewModelFactory {
+            initializer { AppUpdateModel(activity.applicationContext) }
+        })[AppUpdateModel::class.java]
+        appUpdates = model.bind(activity)
+    }
 
     var editorObserverInstalled = false
     var editorChangeCallback: ((LocalLyricsUiChange) -> Unit)? = null
@@ -125,8 +144,6 @@ internal class MainActivityUiHost(
             editorSessionId = { editorSession.state.value?.id },
             deleteAll = graph.viewModel::deleteAllSavedLyricsIfUnchanged,
             deleteCurrent = graph.viewModel::deleteLyricsForTarget,
-            search = { graph.viewModel.searchOnlineLyrics(it) },
-            searchWithMode = { media, mode -> graph.viewModel.searchOnlineLyrics(media, mode) },
             deleteEditor = {
                 if (savedLyricsDeletionRefresh != null) {
                     editorSession.state.value?.item?.run {
@@ -278,27 +295,9 @@ internal class MainActivityUiHost(
     override fun mediaSourceCard(controller: MediaController, selected: Boolean): com.andsi.airlyrics.ui.model.MediaSourceCardBinding =
         mediaSourceCardImpl(controller, selected)
 
-    override fun optionGrid(items: List<OptionItem>): LinearLayout = optionGridImpl(items)
     override fun liveOptionGrid(items: List<KeyedOptionItem>): LinearLayout = liveOptionGridImpl(items)
     override fun optionButton(item: OptionItem): TextView = optionButtonImpl(item)
     override fun applyOptionButtonState(button: TextView, title: String, selected: Boolean) = applyOptionButtonStateImpl(button, title, selected)
-    override fun sliderRow(
-        title: String,
-        value: Int,
-        min: Int,
-        max: Int,
-        suffix: String,
-        step: Int,
-        onChangeFinished: ((Int) -> Unit)?,
-        onChanged: (Int) -> Unit
-    ): LinearLayout = sliderRowImpl(title, value, min, max, suffix, step, onChangeFinished, onChanged)
-    override fun colorControl(
-        title: String,
-        color: Int,
-        includeOpacity: Boolean,
-        onChanged: (Int) -> Unit
-    ): LinearLayout = colorControlImpl(title, color, includeOpacity, onChanged)
-    override fun colorPreviewBackground(color: Int): GradientDrawable = colorPreviewBackgroundImpl(color)
     override fun settingGrid(vararg items: FloatingSettingTile): LinearLayout = settingGridImpl(*items)
     override fun floatingTile(item: FloatingSettingTile): LinearLayout = floatingTileImpl(item)
     override fun floatingFocusBubble(
@@ -306,14 +305,23 @@ internal class MainActivityUiHost(
         subtitle: String,
         onReset: (() -> Unit)?,
         onClose: () -> Unit,
+        onUndo: (() -> Unit)?,
+        onInteraction: (() -> Unit)?,
         content: LinearLayout.() -> Unit
-    ): FloatingFocusBubbleHandle = floatingFocusBubbleImpl(title, subtitle, onReset, onClose, content)
+    ): FloatingFocusBubbleHandle = floatingFocusBubbleImpl(title, subtitle, onReset, onClose, onUndo, onInteraction, content)
     override fun floatingStyle(): FloatingLyricsStyle = FloatingLyricsStyleStore.getStyle(this)
     override fun floatingStyleDefaults(preset: String): FloatingLyricsStyle = FloatingLyricsStyleStore.getPresetDefaults(preset)
     override fun floatingPresets() = FloatingLyricsStyleStore.presets
-    override fun floatingCustomFontName(): String? = FloatingLyricsFontStore.customFontDisplayName(this)
-    override fun hasFloatingCustomFont(): Boolean = FloatingLyricsFontStore.hasCustomFont(this)
+    override val floatingFontOperations: FontPanelOperations = StoredFontPanelOperations(this)
+    override fun floatingCustomFontName(): String? =
+        FloatingLyricsFontStore.customFontDisplayName(this, floatingStyle().customFontId)
     override fun selectFloatingFontFile() = graph.viewModel.selectFloatingFontFile()
+
+    override val floatingColorSwatchChanges get() = FloatingColorSwatchStore.changes
+    override fun floatingColorSwatches() = FloatingColorSwatchStore.colors(this)
+    override fun saveFloatingColorSwatch(color: Int) = FloatingColorSwatchStore.save(applicationContext, color)
+    override fun removeFloatingColorSwatch(color: Int) = FloatingColorSwatchStore.remove(applicationContext, color)
+
     override fun isFloatingPreviewExpanded(): Boolean = FloatingLyricsStyleStore.isPreviewExpanded(this)
     override fun setFloatingPreviewExpanded(expanded: Boolean) = FloatingLyricsStyleStore.setPreviewExpanded(this, expanded)
 
@@ -366,7 +374,7 @@ internal class MainActivityUiHost(
     }
 
     override fun floatingPreviewText(text: CharSequence, style: FloatingLyricsStyle): TextView {
-        return FloatingLyricsTextView(this).apply {
+        return FloatingLyricsTextView(this, preview = true).apply {
             updateFloatingPreviewText(this, text)
             val params = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -381,11 +389,15 @@ internal class MainActivityUiHost(
     override fun updateFloatingPreviewText(view: TextView, text: CharSequence) =
         updatePreviewLyricsText(view, text)
 
+    override fun syncFloatingPreviewVisibility(view: TextView, visible: Boolean) {
+        (view as? FloatingLyricsTextView)?.syncPreviewVisibility(visible)
+    }
+
     override fun hasAnimatedFloatingPreviewHighlight(view: TextView): Boolean =
         hasAnimatedPreviewLyricsHighlight(view)
 
-    override fun animateFloatingPreviewText(view: TextView, durationMs: Long, offsetY: Float, scale: Float) =
-        animatePreviewLyricsText(view, durationMs, offsetY, scale)
+    override fun animateFloatingPreviewText(view: TextView, durationMs: Long) =
+        animatePreviewLyricsText(view, durationMs)
 
     override fun classicPreviewProgressForLine(lineText: String): (Long) -> FloatingPreviewHighlightProgress =
         createClassicPreviewProgress(lineText)
@@ -394,14 +406,28 @@ internal class MainActivityUiHost(
         text: android.text.SpannableStringBuilder,
         currentLine: String,
         start: Int,
-        color: Int
-    ) = applyPreviewLyricsHighlight(text, currentLine, start, color)
+        color: Int,
+        classic: Boolean
+    ) = applyPreviewLyricsHighlight(text, currentLine, start, color, classic)
+
+    override fun applyAnimatedFloatingPreviewLine(
+        text: android.text.SpannableStringBuilder,
+        start: Int, end: Int, lineOffset: Int, partIndex: Int, color: Int, animated: Boolean
+    ) = applyPreviewLyricsLine(text, start, end, lineOffset, partIndex, color, animated)
+
+    override fun updateFloatingPreviewPlayback(view: TextView, positionMs: Long) {
+        val target = view as? FloatingLyricsTextView ?: return
+        val text = view.text as? android.text.Spanned ?: return
+        if (text.getSpans(0, text.length, com.andsi.airlyrics.floating.SpicyLyricsSpan::class.java).none { it.haloOnly }) return
+        target.updateSpicyPlayback({ positionMs }, false)
+    }
 
     override fun TextView.applyFloatingPreviewStyle(style: FloatingLyricsStyle) {
+        (this as? FloatingLyricsTextView)?.updateLyricsGlow(style.glow)
         val thumbnailTextSizeSp = previewTextSizeSp(style.textSizeSp, lyricsLineDisplayMode())
         val thumbnailScale = (thumbnailTextSizeSp / style.textSizeSp.coerceAtLeast(1f)).coerceAtMost(1f)
         textSize = thumbnailTextSizeSp
-        FloatingLyricsFontStore.applyTypeface(this, style.fontFamily, style.fontWeight)
+        FloatingLyricsFontStore.applyTypeface(this, style.fontFamily, style.fontWeight, style.customFontId)
         gravity = style.gravity
         textAlignment = View.TEXT_ALIGNMENT_GRAVITY
         setTextColor(style.textColor)
@@ -451,6 +477,7 @@ internal class MainActivityUiHost(
     }
     override fun applyFloatingBackgroundEnabled(enabled: Boolean) = graph.floatingController.applyBackgroundEnabled(enabled)
     override fun applyFloatingBackgroundAlpha(alpha: Int) = graph.floatingController.applyBackgroundAlpha(alpha)
+    override fun applyFloatingBackgroundBlurPercent(percent: Int) = graph.floatingController.applyBackgroundBlurPercent(percent)
     override fun applyFloatingGravity(gravity: Int) = graph.floatingController.applyGravity(gravity)
     override fun applyFloatingShadowRadius(radius: Float) = graph.floatingController.applyShadowRadius(radius)
     override fun applyFloatingShadowColor(color: Int) = graph.floatingController.applyShadowColor(color)
@@ -496,7 +523,6 @@ internal class MainActivityUiHost(
         badgeText: CharSequence?,
         onClickIntercept: (() -> Boolean)?
     ): View = localLyricsRowImpl(item, onLyricsChanged, badgeText, onClickIntercept)
-    override fun changelogItem(title: String, body: String): View = changelogItemImpl(title, body)
     override fun permissionSummary(): String = permissionSummaryImpl()
     override fun getAppVersionName(): String = getAppVersionNameImpl()
     override fun openUrl(url: String) = openUrlImpl(url)
@@ -656,14 +682,28 @@ internal class MainActivityUiHost(
         if (muted) graph.feedback.dismiss()
     }
 
+    private var lastDarkTheme = isDarkTheme()
+
     fun toggleThemeMode() {
+        // MainActivity handles uiMode changes without recreation.
         AppNightMode.setDark(this, enabled = !isDarkTheme())
+        onNightModeChanged()
+    }
+
+    fun onNightModeChanged() {
+        val dark = isDarkTheme()
+        if (lastDarkTheme == dark) return
+        lastDarkTheme = dark
+        val settingsHome = currentPage == Page.SETTINGS && settingsSubPage == SettingsSubPage.HOME
+        appearance.transition(animate = settingsHome && contentContainer?.isAttachedToWindow == true)
+        if (!settingsHome) rebuildMainView()
     }
 
     /** null = follow system. */
     fun setThemeMode(darkOverride: Boolean?) {
         if (darkOverride == ThemeSettingsStore.getDarkModeOverride(this)) return
         AppNightMode.setMode(this, darkOverride)
+        onNightModeChanged()
     }
 
     /** Called when the current artwork yields a new seed; repaints only when the cover accent is active. */
@@ -690,33 +730,28 @@ internal class MainActivityUiHost(
 
     private fun applyPaletteChange(updateSetting: () -> Unit) {
         updateSetting()
-        applySystemBarsTheme()
-        val oldContainer = contentContainer
-        oldContainer?.animate()
-            ?.alpha(0f)
-            ?.setDuration(AirUiTokens.Layout.FastFadeMs)
-            ?.withEndAction {
-                rebuildMainView()
-                contentContainer?.alpha = 0f
-                contentContainer?.animate()
-                    ?.alpha(1f)
-                    ?.setDuration(AirUiTokens.Layout.RestoreFadeMs)
-                    ?.setInterpolator(DecelerateInterpolator())
-                    ?.start()
-            }
-            ?.start()
-            ?: run {
-                rebuildMainView()
-            }
+        val nowPlaying = currentPage == Page.LYRICS
+        appearance.transition(
+            animate = !nowPlaying && contentContainer?.isAttachedToWindow == true,
+            durationMs = AirUiTokens.Motion.LayoutChangeMs,
+        )
+        if (nowPlaying) rebuildMainView()
     }
 
     @Suppress("DEPRECATION")
     fun applySystemBarsTheme() {
         val lightTheme = !isDarkTheme()
-        val backgroundColor = colorBackground
-        activity.window.setBackgroundDrawable(backgroundColor.toDrawable())
-        activity.window.decorView.setBackgroundColor(backgroundColor)
-        activity.findViewById<View>(android.R.id.content)?.setBackgroundColor(backgroundColor)
+        activity.window.setBackgroundDrawable(colorBackground.toDrawable())
+        bindAppearance(activity.window.decorView) { decor ->
+            val backgroundColor = colorBackground
+            decor.setBackgroundColor(backgroundColor)
+            activity.findViewById<View>(android.R.id.content)?.setBackgroundColor(backgroundColor)
+            val lightBars = appearance.frame.darkFraction < 0.5f
+            WindowCompat.getInsetsController(activity.window, decor).apply {
+                isAppearanceLightStatusBars = lightBars
+                isAppearanceLightNavigationBars = lightBars
+            }
+        }
 
         WindowCompat.setDecorFitsSystemWindows(activity.window, false)
         activity.enableEdgeToEdge(
@@ -766,6 +801,7 @@ private fun MainActivityUiHost.currentLocalLyricsItem(media: com.andsi.airlyrics
             provider = info.plainProvider,
             hasPlainLyrics = true,
             hasWordByWordLyrics = hasWordByWordLyrics,
+            isUntimed = info.isUntimed,
         ),
     )
 }
@@ -784,6 +820,7 @@ private fun MainActivityUiHost.toUiItem(item: LyricsStorage.LocalLyricsItem): Lo
         provider = item.provider,
         hasPlainLyrics = item.hasPlainLyrics,
         hasWordByWordLyrics = item.hasWordByWordLyrics,
+        isUntimed = item.isUntimed,
         canDelete = item.canDelete,
         displayTitle = item.displayTitle,
         subtitle = localizedLocalLyricsSubtitle(item),
@@ -805,7 +842,8 @@ internal fun LocalLyricsUiItem.toStorageItem(): LyricsStorage.LocalLyricsItem {
         source = source.ifBlank { LyricsStorage.SOURCE_LEGACY },
         provider = provider,
         hasPlainLyrics = hasPlainLyrics,
-        hasWordByWordLyrics = hasWordByWordLyrics
+        hasWordByWordLyrics = hasWordByWordLyrics,
+        isUntimed = isUntimed
     )
 }
 
@@ -814,12 +852,4 @@ private fun com.andsi.airlyrics.media.model.CurrentMediaInfo.toUiInfo(): Current
         displayText = displayText,
         isEmpty = isEmpty
     )
-}
-
-internal fun LyricsDeleteMode.toStorageDeleteMode(): LyricsStorage.DeleteMode {
-    return when (this) {
-        LyricsDeleteMode.PLAIN -> LyricsStorage.DeleteMode.PLAIN
-        LyricsDeleteMode.WORD_BY_WORD -> LyricsStorage.DeleteMode.WORD_BY_WORD
-        LyricsDeleteMode.ALL -> LyricsStorage.DeleteMode.ALL
-    }
 }

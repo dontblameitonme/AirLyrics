@@ -3,8 +3,7 @@ use jni::objects::{JObject, JString};
 use jni::sys::jstring;
 use jni::JNIEnv;
 use matching::{
-    build_search_keywords, is_confident_early_match, normalize_usable_lrc, score_candidate,
-    MatchMetadata,
+    build_search_keywords, is_confident_early_match, normalize_usable_lrc, MatchMetadata,
 };
 use ncmapi::types::{Album, Artist, LyricResp, SearchSongResp, Song};
 use ncmapi::NcmApi;
@@ -25,13 +24,15 @@ mod international;
 mod lrc;
 mod lrclib;
 mod manual;
+mod manual_qq;
+mod manual_words;
 mod matching;
 mod musixmatch;
 #[cfg(test)]
 mod native_result_contract_tests;
 mod qq;
+mod qrc_crypto;
 mod recording;
-mod review;
 mod spicy;
 
 const NETEASE_LOOKUP_TIMEOUT: Duration = Duration::from_secs(12);
@@ -59,7 +60,6 @@ struct CandidateBatchStats {
     returned: usize,
     accepted: usize,
     duplicate: usize,
-    /// Candidates the confidence policy refused (title-only or version-conflicting matches).
     rejected_evidence: usize,
     best_score: Option<f64>,
     best_title_score: Option<f64>,
@@ -86,25 +86,12 @@ pub(crate) struct NativeResult {
     lrc: Option<String>,
     translated_lrc: Option<String>,
     merged_lrc: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    untimed_text: Option<String>,
     error_type: Option<&'static str>,
     error: Option<String>,
 }
 
-/// Candidates the confidence policy refused to show automatically, for the "pick one" UI.
-#[no_mangle]
-pub extern "system" fn Java_com_andsi_airlyrics_lyrics_providers_LrclibLyricsNative_takeReviewCandidatesJson(
-    env: JNIEnv,
-    _this: JObject,
-) -> jstring {
-    let payload = std::panic::catch_unwind(review::take_json)
-        .unwrap_or_else(|_| "{\"query\":null,\"candidates\":[]}".to_owned());
-    env.new_string(payload)
-        .map(|value| value.into_raw())
-        .unwrap_or(std::ptr::null_mut())
-}
-
-/// Aliases confirmed by the user are pushed into the engine before a lookup so the same
-/// recording is resolved without asking again. Payload: JSON array of alias entries.
 #[no_mangle]
 pub extern "system" fn Java_com_andsi_airlyrics_lyrics_providers_SongAliasNative_registerJson(
     mut env: JNIEnv,
@@ -477,8 +464,6 @@ fn fetch_netease_lyrics_json(
         None
     };
 
-    // Best effort: a romanized title can only reach its localized release through an alias,
-    // and the catalogue can supply one without anyone hard-coding it.
     discovery::ensure_registered(&title, &artist, duration_ms, lookup_id);
 
     let result = std::panic::catch_unwind(|| {
@@ -522,6 +507,7 @@ fn fallback_error(source: &'static str, error_type: &'static str, message: &str)
         lrc: None,
         translated_lrc: None,
         merged_lrc: None,
+        untimed_text: None,
         error_type: Some(error_type),
         error: Some(message.to_string()),
     })
@@ -1007,9 +993,6 @@ async fn fetch_netease_from_backend<B: NeteaseBackend>(
         }
     }
 
-    // Keep one or more attempts for the best related results collected across all query rounds.
-    // The common scorer has already rejected titles below the minimum relation threshold, so a
-    // score below the early-accept threshold remains eligible here.
     while candidates.attempted_count() < NETEASE_MAX_LYRIC_CANDIDATES
         && request_budget.remaining > 0
     {
@@ -1117,6 +1100,7 @@ async fn fetch_candidate_lyrics<B: NeteaseBackend>(
         lrc: lyrics.lrc,
         translated_lrc: lyrics.translated_lrc,
         merged_lrc: Some(lyrics.merged_lrc),
+        untimed_text: None,
         error_type: None,
         error: None,
     }))
@@ -1188,28 +1172,7 @@ fn map_song(
         album: album_name,
         duration_ms: Some(*duration as u64).filter(|value| *value > 0),
     };
-    let match_score = match confidence::assess(query_metadata, candidate_metadata) {
-        Some(assessment) => assessment.score,
-        None => {
-            // Park the plausible-but-unproven candidates for the "pick one" UI.
-            if let Some(title_score) = score_candidate(query_metadata, candidate_metadata) {
-                review::park(
-                    &review::query_key(target_title, target_artist, target_duration_ms),
-                    review::ParkedCandidate {
-                        title: name.clone(),
-                        artist: artist.clone(),
-                        album: album_name.to_owned(),
-                        duration_ms: Some(*duration as u64).filter(|value| *value > 0),
-                        provider: "netease",
-                        score: title_score.total,
-                        reason: confidence::rejection_reason(query_metadata, candidate_metadata),
-                        alias_hit: aliases::lookup(target_title, target_artist).is_some(),
-                    },
-                );
-            }
-            return None;
-        }
-    };
+    let match_score = confidence::assess(query_metadata, candidate_metadata)?.score;
 
     Some(Candidate {
         id: *id,
@@ -1493,7 +1456,6 @@ mod netease_tests {
 
     #[test]
     fn radio_love_song_english_lookalike_is_rejected_for_netease() {
-        // Same reported failure as the LRCLIB case: a similar English title must not be shown.
         let candidate = song(
             78,
             "Radio Love Songs",
@@ -1517,7 +1479,6 @@ mod netease_tests {
 
     #[test]
     fn radio_love_song_alias_candidate_is_accepted_for_netease() {
-        // 莫文蔚《电台情歌》is reachable through the confirmed alias, not through the English title.
         let candidate = song(77, "电台情歌", "莫文蔚", "", 241_000);
 
         let mapped = map_song(
@@ -1722,7 +1683,6 @@ mod netease_tests {
 #[cfg(test)]
 mod test_http;
 
-/// Offline Apple audit entry point: native protocol payload and per-line parser trace.
 pub fn audit_apple_ttml(ttml: &str) -> (serde_json::Value, serde_json::Value) {
     apple::parse_native(ttml)
 }

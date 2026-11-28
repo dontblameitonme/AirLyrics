@@ -12,6 +12,7 @@ import android.content.res.Configuration
 import android.graphics.Canvas
 import androidx.appcompat.widget.AppCompatTextView
 import androidx.core.graphics.withSave
+import com.andsi.airlyrics.core.model.LyricsGlowStyle
 import kotlin.math.roundToInt
 
 /**
@@ -20,39 +21,103 @@ import kotlin.math.roundToInt
  * A TextView draws its background before [onDraw], so applying the transition only while
  * delegating to TextView's content drawing keeps the background fully visible and stationary.
  */
-internal class FloatingLyricsTextView(context: Context) : AppCompatTextView(context),
+internal class FloatingLyricsTextView @JvmOverloads constructor(
+    context: Context,
+    private val preview: Boolean = false
+) : AppCompatTextView(context),
     LyricsTextAnimationTarget {
 
+    internal var lyricsGlowStyle = LyricsGlowStyle()
+        private set
+
+    internal fun updateLyricsGlow(style: LyricsGlowStyle) {
+        val normalized = style.normalized()
+        if (lyricsGlowStyle == normalized) return
+        val previousInset = spicyInset()
+        lyricsGlowStyle = normalized
+        if (previousInset != spicyInset()) requestLayout()
+        invalidate()
+    }
+
+    internal var previewEffectsVisible = !preview
+        private set
+    internal var onPreviewVisibilityChanged: ((Boolean) -> Unit)? = null
+
+    internal fun syncPreviewVisibility(visible: Boolean) {
+        if (!preview || previewEffectsVisible == visible) return
+        previewEffectsVisible = visible
+        onPreviewVisibilityChanged?.invoke(visible)
+        spicyDrawing.reset()
+        spicyLineDrawing.reset()
+        cancelLyricsTextAnimation()
+        setLyricsTextAlpha(REST_ALPHA)
+        updateSpicyPlayback(spicyPosition, spicyPlaying)
+    }
+
     private val spicyDrawing = SpicyLyricsDrawing(this)
+    private val spicyLineDrawing = SpicyLineDrawing(this)
+    private var spicyLineActive = false
+    private var lineScaleInset = 0
     private val spicyBasePaint = android.text.TextPaint()
     private var spicyPosition: (() -> Long)? = null
     private var spicyPlaying = false
     private var spicyRequestedPosition: Long? = null
+    private val spicyVisibleRect = android.graphics.Rect()
     private val spicyFrame = object : Runnable {
         override fun run() {
-            if (spicyPosition == null || !spicyPlaying || !isShown || windowVisibility != VISIBLE || !isAttachedToWindow) return
-            invalidate()
-            postOnAnimation(this)
+            if (!previewEffectsVisible || spicyPosition == null || !spicyPlaying || !isShown || windowVisibility != VISIBLE || !isAttachedToWindow) return
+            if (getLocalVisibleRect(spicyVisibleRect)) {
+                invalidate()
+                postOnAnimation(this)
+            } else {
+                postDelayed(this, 300L)
+            }
         }
     }
 
     internal fun updateSpicyPlayback(position: (() -> Long)?, playing: Boolean) {
-        val changed = (spicyPosition == null) != (position == null)
+        val lineActive = position != null && (text as? android.text.Spanned)?.getSpans(
+            0, text.length, SpicyLineSpan::class.java
+        )?.any { it.animated } == true
+        val changed = (spicyPosition == null) != (position == null) || lineActive != spicyLineActive
+        spicyLineActive = lineActive
         val requestedPosition = position?.invoke()
         val needsRedraw = changed || playing != spicyPlaying || requestedPosition != spicyRequestedPosition
         spicyRequestedPosition = requestedPosition
         spicyPosition = position
         spicyPlaying = playing
         removeCallbacks(spicyFrame)
-        if (position == null) spicyDrawing.reset()
-        else if (playing && isShown && windowVisibility == VISIBLE && isAttachedToWindow) postOnAnimation(spicyFrame)
+        if (position == null) {
+            spicyDrawing.reset()
+            spicyLineDrawing.reset()
+        }
+        else if (previewEffectsVisible && playing && isShown && windowVisibility == VISIBLE && isAttachedToWindow) postOnAnimation(spicyFrame)
         if (changed) requestLayout()
         if (needsRedraw) invalidate()
     }
 
-    private fun spicyInset(): Int = if (spicyPosition != null) kotlin.math.ceil(textSize * .24f).toInt() else 0
-    override fun getCompoundPaddingLeft() = super.getCompoundPaddingLeft() + spicyInset()
-    override fun getCompoundPaddingRight() = super.getCompoundPaddingRight() + spicyInset()
+    private fun spicyInset(): Int = if (preview || spicyPosition != null) maxOf(
+        kotlin.math.ceil(textSize * .24f).toInt(),
+        LyricsHalo.outset(textSize, if (preview) PREVIEW_GLOW_SPACE else lyricsGlowStyle)
+    ) else 0
+    override fun getCompoundPaddingLeft() = super.getCompoundPaddingLeft() + spicyInset() + if (spicyLineActive) lineScaleInset else 0
+    override fun getCompoundPaddingRight() = super.getCompoundPaddingRight() + spicyInset() + if (spicyLineActive) lineScaleInset else 0
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        lineScaleInset = if (spicyLineActive) kotlin.math.ceil(
+            (MeasureSpec.getSize(widthMeasureSpec) - super.getCompoundPaddingLeft() - super.getCompoundPaddingRight())
+                .coerceAtLeast(0) * .05f
+        ).toInt() else 0
+        super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+    }
+    override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+        super.onLayout(changed, left, top, right, bottom)
+        // TextView can reuse a BoringLayout instance after font or size changes.
+        // Identity alone cannot tell the drawing caches that its paint/geometry changed.
+        spicyDrawing.invalidateLayout()
+        spicyLineDrawing.invalidateLayout()
+    }
+
     override fun getCompoundPaddingTop() = super.getCompoundPaddingTop() + spicyInset()
     override fun getCompoundPaddingBottom() = super.getCompoundPaddingBottom() + spicyInset()
 
@@ -76,11 +141,12 @@ internal class FloatingLyricsTextView(context: Context) : AppCompatTextView(cont
     @android.annotation.SuppressLint("WrongCall")
     private fun drawLyrics(canvas: Canvas) {
         val position = spicyPosition
-        if (position == null) {
+        if (position == null || !previewEffectsVisible) {
             super.onDraw(canvas)
             return
         }
         spicyDrawing.prepare()
+        spicyLineDrawing.prepare()
         // TextView may pass its own paint to CharacterStyle. The temporary ink mask
         // must not permanently clear the user's shadow (or leak transparent paint).
         spicyBasePaint.set(paint)
@@ -98,7 +164,10 @@ internal class FloatingLyricsTextView(context: Context) : AppCompatTextView(cont
         }.coerceAtLeast(0)
         canvas.withSave {
             translate(compoundPaddingLeft.toFloat(), (extendedPaddingTop + verticalOffset).toFloat())
-            spicyDrawing.draw(this, position(), SystemClock.uptimeMillis())
+            val currentPosition = position()
+            val now = SystemClock.uptimeMillis()
+            spicyDrawing.draw(this, currentPosition, now)
+            spicyLineDrawing.draw(this, currentPosition, now)
         }
     }
 
@@ -110,9 +179,6 @@ internal class FloatingLyricsTextView(context: Context) : AppCompatTextView(cont
     }
 
     private var lyricContentAlpha: Float = REST_ALPHA
-    private var lyricContentTranslationY: Float = 0f
-    private var lyricContentScaleX: Float = REST_SCALE
-    private var lyricContentScaleY: Float = REST_SCALE
 
     private var lyricAnimator: ValueAnimator? = null
 
@@ -122,16 +188,8 @@ internal class FloatingLyricsTextView(context: Context) : AppCompatTextView(cont
         animator.cancel()
     }
 
-    override fun setLyricsTextAnimationState(
-        alpha: Float,
-        translationY: Float,
-        scaleX: Float,
-        scaleY: Float
-    ) {
+    override fun setLyricsTextAlpha(alpha: Float) {
         lyricContentAlpha = alpha.coerceIn(0f, 1f)
-        lyricContentTranslationY = translationY
-        lyricContentScaleX = scaleX.coerceAtLeast(0f)
-        lyricContentScaleY = scaleY.coerceAtLeast(0f)
         invalidate()
     }
 
@@ -141,41 +199,19 @@ internal class FloatingLyricsTextView(context: Context) : AppCompatTextView(cont
     ) {
         cancelLyricsTextAnimation()
 
-        val startAlpha = lyricContentAlpha
-        val startTranslationY = lyricContentTranslationY
-        val startScaleX = lyricContentScaleX
-        val startScaleY = lyricContentScaleY
-        if (
-            startAlpha == REST_ALPHA &&
-            startTranslationY == 0f &&
-            startScaleX == REST_SCALE &&
-            startScaleY == REST_SCALE
-        ) {
-            return
-        }
+        if (lyricContentAlpha == REST_ALPHA) return
 
-        val animator = ValueAnimator.ofFloat(0f, 1f).apply {
+        val animator = ValueAnimator.ofFloat(lyricContentAlpha, REST_ALPHA).apply {
             duration = durationMs
             this.interpolator = interpolator
             addUpdateListener { animation ->
-                val fraction = animation.animatedValue as Float
-                setLyricsTextAnimationState(
-                    alpha = lerp(startAlpha, REST_ALPHA, fraction),
-                    translationY = lerp(startTranslationY, 0f, fraction),
-                    scaleX = lerp(startScaleX, REST_SCALE, fraction),
-                    scaleY = lerp(startScaleY, REST_SCALE, fraction)
-                )
+                setLyricsTextAlpha(animation.animatedValue as Float)
             }
             addListener(object : AnimatorListenerAdapter() {
                 override fun onAnimationEnd(animation: Animator) {
                     if (lyricAnimator !== animation) return
                     lyricAnimator = null
-                    setLyricsTextAnimationState(
-                        alpha = REST_ALPHA,
-                        translationY = 0f,
-                        scaleX = REST_SCALE,
-                        scaleY = REST_SCALE
-                    )
+                    setLyricsTextAlpha(REST_ALPHA)
                 }
             })
         }
@@ -187,13 +223,7 @@ internal class FloatingLyricsTextView(context: Context) : AppCompatTextView(cont
         if (lyricContentAlpha <= 0f) return
 
         canvas.withSave {
-            translate(0f, lyricContentTranslationY)
-            scale(
-                lyricContentScaleX,
-                lyricContentScaleY,
-                width / 2f,
-                height / 2f
-            )
+            clipRect(0, 0, width, height)
             if (lyricContentAlpha >= REST_ALPHA) {
                 drawLyrics(this)
             } else {
@@ -213,13 +243,9 @@ internal class FloatingLyricsTextView(context: Context) : AppCompatTextView(cont
     override fun onDetachedFromWindow() {
         removeCallbacks(spicyFrame)
         spicyDrawing.reset()
+        spicyLineDrawing.reset()
         cancelLyricsTextAnimation()
-        setLyricsTextAnimationState(
-            alpha = REST_ALPHA,
-            translationY = 0f,
-            scaleX = REST_SCALE,
-            scaleY = REST_SCALE
-        )
+        setLyricsTextAlpha(REST_ALPHA)
         super.onDetachedFromWindow()
     }
 
@@ -228,25 +254,16 @@ internal class FloatingLyricsTextView(context: Context) : AppCompatTextView(cont
         return true
     }
 
-    private fun lerp(start: Float, end: Float, fraction: Float): Float {
-        return start + (end - start) * fraction
-    }
-
     private companion object {
+        val PREVIEW_GLOW_SPACE = LyricsGlowStyle(spreadPercent = LyricsGlowStyle.MAX_SPREAD_PERCENT)
         const val REST_ALPHA = 1f
-        const val REST_SCALE = 1f
     }
 }
 
 internal interface LyricsTextAnimationTarget {
     fun cancelLyricsTextAnimation()
 
-    fun setLyricsTextAnimationState(
-        alpha: Float,
-        translationY: Float,
-        scaleX: Float,
-        scaleY: Float
-    )
+    fun setLyricsTextAlpha(alpha: Float)
 
     fun animateLyricsTextToRest(durationMs: Long, interpolator: TimeInterpolator)
 }

@@ -9,15 +9,15 @@ import com.andsi.airlyrics.lyrics.parser.LrcParser
 import java.io.File
 import org.json.JSONObject
 
-/** A durable reference to the last successful manual choice, never a second copy of lyrics. */
 internal object ManualLyricsSelectionStore {
-    // Fault injection is confined to this commit path; rollback always uses real IO.
     internal var beforeCommitStep: ((String) -> Unit)? = null
 
     private fun digest(text: String): String = java.security.MessageDigest.getInstance("SHA-256")
         .digest(text.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
 
     data class Selection(val result: LyricsProviderResult, val info: LyricsStorage.LocalPlainLyricsInfo)
+
+    data class CommitResult(val lyrics: LyricsProviderResult, val saved: Boolean)
 
     private fun file(context: Context, song: SongIdentity) = AtomicFile(
         File(File(context.noBackupFilesDir, "lyrics-selections"), song.copy(durationMs = 0L).storageKey() + ".json")
@@ -54,7 +54,7 @@ internal object ManualLyricsSelectionStore {
                 val result = cache.read(key) ?: return@runCatching null
                 val item = cache.item(key) ?: return@runCatching null
                 val info = LyricsStorage.LocalPlainLyricsInfo(item.title, item.artist, item.durationMs,
-                    item.name, item.source, item.provider, item.modifiedTimeMillis, item.indexKey, item.album)
+                    item.name, item.source, item.provider, item.modifiedTimeMillis, item.indexKey, item.album, isUntimed = item.isUntimed)
                 Selection(result.copy(manualLocal = true, selectedManually = true), info)
             } else {
                 if (local == null || local.indexKey != doc.getString("key") || local.plainProvider != doc.getString("provider")) return@runCatching null
@@ -62,7 +62,7 @@ internal object ManualLyricsSelectionStore {
                 val entry = LyricsIndexStore.find(context, song.title, song.artist, song.durationMs)
                 // Legacy selections lack a binding between their text and word file. Provider
                 // and song identity alone cannot prove ownership, so keep their plain lyrics.
-                val ref = doc.optJSONObject("words")
+                val ref = if (local.isUntimed) null else doc.optJSONObject("words")
                 val json = if (ref != null && entry != null &&
                     entry.key == ref.optString("key") && entry.wordByWordFile == ref.optString("path") &&
                     entry.wordByWordProvider == ref.optString("provider") &&
@@ -71,11 +71,12 @@ internal object ManualLyricsSelectionStore {
                         ?.takeIf { digest(it) == ref.optString("digest") }
                 } else null
                 val payload = json?.let { JSONObject(it) }
-                Selection(LyricsProviderResult("local", "Local lyrics", payload?.optString("originalLrc") ?: plain,
+                Selection(LyricsProviderResult("local", "Local lyrics", if (local.isUntimed) "" else payload?.optString("originalLrc") ?: plain,
                     translatedLrc = payload?.optString("translatedLrc")?.takeIf { it.isNotEmpty() },
                     wordByWordLines = json?.let { WordByWordLyricsJsonCodec.parseWordByWordLinesJson(it) }.orEmpty(),
                     matchedTitle = song.title, matchedArtist = song.artist, matchedAlbum = song.album,
-                    matchedDurationMs = song.durationMs, manualLocal = true, selectedManually = true), local)
+                    matchedDurationMs = song.durationMs, manualLocal = true, selectedManually = true,
+                    untimedLyrics = if (local.isUntimed) com.andsi.airlyrics.lyrics.UntimedLyrics(plain, local.untimedTranslation) else null), local)
             }
         }.getOrNull()
         if (selected == null) selectionFile.delete()
@@ -94,25 +95,40 @@ internal object ManualLyricsSelectionStore {
     }
 
     /** Called only while the coordinator holds the winning request's commit lease. */
-    fun commit(context: Context, song: SongIdentity, mode: LyricsSearchMode,
-        result: LyricsProviderResult, manual: Boolean, savePlain: Boolean): LyricsProviderResult = LyricsStorage.withStorageLock {
-        if (result.access == null && !savePlain && !manual) return@withStorageLock result
-        // Imported word tracks keep the existing automatic-search protection.
-        if (!manual && result.access == null && LyricsStorage.hasWordByWordLyrics(context, song.title, song.artist, song.durationMs)) return@withStorageLock result
+    fun commit(
+        context: Context,
+        song: SongIdentity,
+        mode: LyricsSearchMode,
+        result: LyricsProviderResult,
+        manual: Boolean,
+        savePlain: Boolean
+    ): CommitResult = LyricsStorage.withStorageLock {
+        val cacheKey = result.access?.cacheKey
+        if (!manual && cacheKey == null && (!savePlain ||
+                LyricsStorage.hasWordByWordLyrics(context, song.title, song.artist, song.durationMs))) {
+            return@withStorageLock CommitResult(result, saved = false)
+        }
+        val pending = result.pendingSpicyLyrics
+        val cache = SpicyLyricsCache.forContext(context)
+        if (!manual && cacheKey != null && pending == null) {
+            val cached = checkNotNull(cache.read(cacheKey)) { "Cached lyrics expired before save" }
+            return@withStorageLock CommitResult(cached, saved = false)
+        }
         val selectionFile = file(context, song)
         val previousSelection = if (manual) snapshot(selectionFile) else null
         val doc = JSONObject().put("directory", LyricsStoragePaths.getLyricsDirRawPath(context))
             .put("mode", mode.name).put("selectedAt", System.currentTimeMillis())
-        val cache = SpicyLyricsCache.forContext(context)
-        val cacheKey = result.access?.cacheKey
-        val pending = result.pendingSpicyLyrics
         val previousCache = if (cacheKey != null && pending != null) cache.snapshot(cacheKey) else null
-        val fileName = LyricsFileNaming.managedPlainFileName(song)
+        val fileName = LyricsFileNaming.managedPlainFileName(song, result.isUntimed)
         val relativeFile = LyricsFileNaming.managedRelativePath(fileName)
         val index = if (cacheKey == null) LyricsIndexStore.captureRaw(context) else null
         check(index !is LyricsIndexStore.RawSnapshot.Unreadable) { "Cannot snapshot lyrics index" }
         val oldPlain = if (cacheKey == null) LyricsFileStore.readManagedLyrics(context, relativeFile) else null
         check(cacheKey != null || oldPlain != null || !LyricsFileStore.managedLyricsExists(context, relativeFile)) { "Cannot snapshot lyrics file" }
+        val oldPath = if (cacheKey == null) LyricsIndexStore.find(context, song.title, song.artist, song.durationMs)
+            ?.plainFile?.takeIf { it.isNotBlank() && it != relativeFile } else null
+        val oldOther = oldPath?.let { LyricsFileStore.readManagedLyrics(context, it) }
+        check(oldPath == null || oldOther != null || !LyricsFileStore.managedLyricsExists(context, oldPath)) { "Cannot snapshot previous lyrics" }
         val wordFileName = LyricsFileNaming.managedWordByWordFileName(song)
         val wordPath = LyricsFileNaming.managedRelativePath(wordFileName)
         val oldWords = if (cacheKey == null) LyricsFileStore.readManagedLyrics(context, wordPath) else null
@@ -127,8 +143,9 @@ internal object ManualLyricsSelectionStore {
                 savedResult
             } else {
                 check(PlainLyricsStorageOps.savePlainLyrics(context, song.title, song.artist, song.durationMs,
-                    LrcParser.mergeOriginalAndTranslationForStorage(result.plainLrc, result.translatedLrc),
-                    song.album, LyricsStorage.SOURCE_DOWNLOADED, result.plainProviderId, overwrite = true)) { "Lyrics save failed" }
+                    result.storageText,
+                    song.album, LyricsStorage.SOURCE_DOWNLOADED, result.plainProviderId, overwrite = true,
+                    isUntimed = result.isUntimed, untimedTranslation = result.untimedLyrics?.translatedText)) { "Lyrics save failed" }
                 if (result.wordByWordLines.isNotEmpty()) {
                     val json = JSONObject().put("lines", org.json.JSONArray(WordByWordLyricsJsonCodec.wordByWordLinesToJson(result.wordByWordLines)))
                         .put("originalLrc", result.plainLrc).put("translatedLrc", result.translatedLrc.orEmpty()).toString()
@@ -153,9 +170,14 @@ internal object ManualLyricsSelectionStore {
                 write(selectionFile, doc.toString().toByteArray(Charsets.UTF_8))
             }
             LyricsStorage.markContentChanged()
-            saved.copy(pendingSpicyLyrics = null, manualLocal = manual || saved.manualLocal, selectedManually = manual)
+            CommitResult(
+                saved.copy(pendingSpicyLyrics = null, manualLocal = manual || saved.manualLocal, selectedManually = manual),
+                saved = true
+            )
         } catch (error: Exception) {
-            fun restore(block: () -> Unit) { runCatching(block).exceptionOrNull()?.let(error::addSuppressed) }
+            fun restore(block: () -> Unit) {
+                runCatching(block).exceptionOrNull()?.let(error::addSuppressed)
+            }
             if (cacheKey != null && pending != null) restore { cache.restore(cacheKey, previousCache) }
             if (index != null) {
                 restore {
@@ -170,9 +192,13 @@ internal object ManualLyricsSelectionStore {
                             check(LyricsFileStore.deleteManagedLyrics(context, wordPath))
                     } else check(LyricsFileStore.writeManagedLyrics(context, wordFileName, oldWords))
                 }
+                if (oldPath != null && oldOther != null) restore {
+                    check(LyricsFileStore.writeManagedLyrics(context, oldPath.substringAfterLast('/'), oldOther))
+                }
                 restore { check(LyricsIndexStore.restoreRaw(context, index)) }
             }
             if (manual) restore { write(selectionFile, previousSelection) }
+            if (error.suppressed.isNotEmpty()) LyricsStorage.markContentChanged()
             throw error
         }
     }

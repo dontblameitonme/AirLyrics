@@ -18,7 +18,6 @@ import kotlin.math.roundToInt
 
 // Motion Prompt #137 · MIT License (c) 2026 Shohei Ohtaki · https://showheyohtaki.github.io/motion-prompt/#137
 // Motion Prompt #005 · MIT License (c) 2026 Shohei Ohtaki · https://showheyohtaki.github.io/motion-prompt/#005
-/** Coupled, reversible depth motion for adjacent settings pages. */
 internal class SettingsPageTransition {
     private val enterEase = PathInterpolator(0.2f, 0f, 0f, 1f)
     private val exitEase = DecelerateInterpolator(1.15f)
@@ -82,7 +81,6 @@ internal class SettingsPageTransition {
         this.incoming = incoming
         incomingBackground = incoming.background
         incomingClip = incoming.clipBounds?.let(::Rect)
-        // The foreground needs an opaque surface while the two pages overlap.
         incoming.setBackgroundColor(surfaceColor)
         reveal(0f)
         incoming.translationX = incomingStartX
@@ -124,7 +122,6 @@ internal class SettingsPageTransition {
         }
     }
 
-    /** A following navigation can use the incoming page's current pose as its outgoing pose. */
     fun cancel(settleIncoming: Boolean = true) {
         animator?.let {
             it.removeAllUpdateListeners()

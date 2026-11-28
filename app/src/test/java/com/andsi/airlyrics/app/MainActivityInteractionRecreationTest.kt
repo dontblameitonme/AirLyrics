@@ -1,5 +1,6 @@
 package com.andsi.airlyrics.app
 
+import com.andsi.airlyrics.testutil.seedPlainLyrics
 import com.andsi.airlyrics.testutil.descendants
 import com.andsi.airlyrics.testutil.awaitUiCondition as await
 import android.app.Dialog
@@ -15,6 +16,11 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.ListView
 import android.widget.TextView
+import com.andsi.airlyrics.ui.components.LocalLyricsRowView
+import com.andsi.airlyrics.ui.navigation.SettingsSubPage
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 import androidx.recyclerview.widget.RecyclerView
 import androidx.test.core.app.ApplicationProvider
 import com.andsi.airlyrics.R
@@ -62,7 +68,7 @@ class MainActivityInteractionRecreationTest {
         floatingPage()
         descendants(activity.window.decorView).single { it.getTag(R.id.interaction_anchor) == "panel:TEXT_SIZE" }.performClick()
         settle()
-        action(R.string.ui_reset).performClick()
+        action(R.string.ui_reset_to_default).performClick()
         assertEquals(18f, FloatingLyricsStyleStore.getStyle(activity).textSizeSp)
         controller.recreate(); settle()
         assertEquals(FloatingPanelId.TEXT_SIZE, activity.graph.viewModel.interactions.panel)
@@ -120,6 +126,101 @@ class MainActivityInteractionRecreationTest {
         assertNull(activity.graph.viewModel.interactions.read("editor"))
         assertTrue(LyricsStorage.readLocalLyricsItemText(activity, LyricsStorage.listAllLyrics(activity).single(), LyricsStorage.LocalLyricsEditTarget.PLAIN)!!.contains("original"))
     }
+
+    @Config(qualifiers = "en-rUS-w1240dp-h775dp-land-mdpi")
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Test fun recentLyricsEditorRestoresDraftAndReturnsToTheSameSongAfterResize() {
+        val overview = openLyricsSettingsWithSongs(8)
+        val row = descendants(overview).filterIsInstance<LocalLyricsRowView>()[2]
+        val key = row.getTag(R.id.interaction_anchor)
+        val scroll = generateSequence(row.parent as View) { it.parent as? View }
+            .filterIsInstance<ScrollView>().first()
+        scroll.scrollTo(0, scroll.scrollY + offsetWithin(row, scroll) + 4)
+        val offset = offsetWithin(row, scroll)
+        assertTrue(scroll.scrollY > 0)
+        assertTrue(row.performClick())
+        await { editorRowOrNull() != null }
+        editFirstLine("unsaved draft")
+        val sheet = latestDialog().findViewById<View>(com.google.android.material.R.id.design_bottom_sheet)
+        assertTrue("The editor can use both columns on a tablet", sheet.width > 640)
+
+        RuntimeEnvironment.setQualifiers("en-rUS-w550dp-h720dp-port-mdpi")
+        controller.recreate()
+        settle()
+        await { editorRowOrNull()?.contentDescription == "[00:01.00], unsaved draft" }
+        assertEquals(SettingsSubPage.LYRICS, activity.graph.state.settingsSubPage)
+        assertTrue(button(latestDialog(), R.string.ui_cancel).performClick())
+        settle()
+
+        val restored = requireNotNull(activity.graph.uiHost.contentContainer)
+        await { descendants(restored).any { it.getTag(R.id.interaction_anchor) == key } }
+        val restoredRow = descendants(restored).single { it.getTag(R.id.interaction_anchor) == key }
+        val restoredScroll = descendants(restored).filterIsInstance<ScrollView>().single()
+        assertEquals(offset, offsetWithin(restoredRow, restoredScroll))
+        assertNull(activity.graph.uiHost.editorSession.state.value)
+        assertTrue(LyricsStorage.listAllLyrics(activity).all { item ->
+            LyricsStorage.readLocalLyricsItemText(activity, item, LyricsStorage.LocalLyricsEditTarget.PLAIN)
+                ?.contains("original") == true
+        })
+    }
+
+    @Config(qualifiers = "en-rUS-w550dp-h720dp-port-mdpi")
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Test fun savedLyricsEditorClosesBackToTheSameListPosition() {
+        val overview = openLyricsSettingsWithSongs(12)
+        assertTrue(visibleAction(overview, R.string.ui_view_all).performClick())
+        settle()
+        val content = requireNotNull(activity.graph.uiHost.contentContainer)
+        await { descendants(content).filterIsInstance<ListView>().any { it.count == 12 && it.childCount > 0 } }
+        val list = descendants(content).filterIsInstance<ListView>().single()
+        list.setSelectionFromTop(3, 18)
+        settle()
+        val first = list.firstVisiblePosition
+        val top = list.getChildAt(0).top
+        assertTrue(first > 0)
+
+        assertTrue(descendants(list.getChildAt(0)).filterIsInstance<LocalLyricsRowView>().single().performClick())
+        await { editorRowOrNull() != null }
+        assertTrue(button(latestDialog(), R.string.ui_cancel).performClick())
+        settle()
+
+        assertEquals(SettingsSubPage.SAVED_LYRICS, activity.graph.state.settingsSubPage)
+        assertEquals(first, list.firstVisiblePosition)
+        assertEquals(top, list.getChildAt(0).top)
+    }
+
+    private fun openLyricsSettingsWithSongs(count: Int): View {
+        repeat(count) { index ->
+            assertTrue(seedPlainLyrics(
+                context = context,
+                title = "Song ${index + 1}",
+                artist = "Artist",
+                duration = 180_000L,
+                plainLrc = "[00:01.00]original"
+            ))
+        }
+        val graph = activity.graph
+        val host = graph.uiHost
+        assertTrue((host.tabViews.getValue(Page.SETTINGS).parent as View).performClick())
+        settle()
+        graph.mainHandRenderer.finishPageTransition()
+        val content = requireNotNull(host.contentContainer)
+        assertTrue(visibleAction(content, R.string.ui_lyrics).performClick())
+        settle()
+        graph.mainHandRenderer.finishPageTransition()
+        val overview = content.getChildAt(0)
+        await { descendants(overview).filterIsInstance<LocalLyricsRowView>().size >= 8 }
+        return overview
+    }
+
+    private fun visibleAction(root: View, res: Int): View {
+        val label = descendants(root).filterIsInstance<TextView>()
+            .single { it.isShown && it.text.toString() == activity.getString(res) }
+        return generateSequence(label as View) { it.parent as? View }.first(View::isClickable)
+    }
+
+    private fun offsetWithin(view: View, parent: View): Int =
+        IntArray(2).also(view::getLocationInWindow)[1] - IntArray(2).also(parent::getLocationInWindow)[1]
 
     @Test fun rowActionsFillTheSameWidthForShortLongAndEmptyLyrics() {
         openEditor("[00:01.00]x\n[00:02.00]A normal lyric line\n[00:03.00]A longer lyric that wraps across several display lines and keeps going\n[00:04.00]\n[00:05.00]♪ music ♪")
@@ -217,16 +318,63 @@ class MainActivityInteractionRecreationTest {
         assertEquals("[00:01.00], persistent draft", editorRow().contentDescription)
     }
 
-    @Test fun rgbExpansionSurvivesRecreation() {
+    @Test fun hexInputDraftRestoresAndAppliesToTheCurrentColorPanel() {
         floatingPage()
-        descendants(activity.window.decorView).single { it.getTag(R.id.interaction_anchor) == "panel:TEXT_COLOR" }.performClick()
+        descendants(activity.window.decorView).single {
+            it.getTag(R.id.interaction_anchor) == "panel:TEXT_COLOR"
+        }.performClick()
         settle()
-        descendants(activity.window.decorView).filterIsInstance<TextView>()
-            .first { it.text.toString() == activity.getString(R.string.ui_rgb_tune) }.performClick()
-        controller.recreate(); settle()
+        descendants(activity.window.decorView).single {
+            it.getTag(R.id.interaction_anchor) == "floating.color.custom"
+        }.performClick()
+        settle()
+        descendants(activity.window.decorView).single {
+            it.getTag(R.id.interaction_anchor) == "floating.color.hex"
+        }.performClick()
+        settle()
+        descendants(latestDialog().window!!.decorView).filterIsInstance<EditText>().single().setText("#12")
+        val before = FloatingLyricsStyleStore.getStyle(activity)
+        controller.recreate()
+        settle()
         assertEquals(FloatingPanelId.TEXT_COLOR, activity.graph.viewModel.interactions.panel)
-        assertTrue(descendants(activity.window.decorView).filterIsInstance<TextView>()
-            .any { it.text.toString() == activity.getString(R.string.ui_hide_rgb) && it.isShown })
+        val input = descendants(latestDialog().window!!.decorView).filterIsInstance<EditText>().single()
+        assertEquals("#12", input.text.toString())
+        input.setText("#a85350")
+        button(latestDialog(), R.string.ui_apply).performClick()
+        settle()
+        val after = FloatingLyricsStyleStore.getStyle(activity)
+        assertEquals(0xA85350, after.textColor and 0xFFFFFF)
+        assertEquals(android.graphics.Color.alpha(before.textColor), android.graphics.Color.alpha(after.textColor))
+        assertEquals(before.wordByWordHighlightColor, after.wordByWordHighlightColor)
+        assertNull(activity.graph.viewModel.interactions.read("panel.color.hex"))
+    }
+
+    @Test fun rgbEditorSurvivesRecreationAndBackReturnsToEachColorPanel() {
+        floatingPage()
+        listOf(FloatingPanelId.TEXT_COLOR, FloatingPanelId.HIGHLIGHT_COLOR,
+            FloatingPanelId.BACKGROUND, FloatingPanelId.SHADOW).forEach { id ->
+            descendants(activity.window.decorView).single {
+                it.getTag(R.id.interaction_anchor) == "panel:${id.name}"
+            }.performClick()
+            settle()
+            descendants(activity.window.decorView).first {
+                it.getTag(R.id.interaction_anchor) == "floating.color.custom" && it.isClickable
+            }.performClick()
+            controller.recreate(); settle()
+            assertEquals(id, activity.graph.viewModel.interactions.panel)
+            assertTrue(action(R.string.ui_back).isShown)
+            assertEquals(3, descendants(activity.window.decorView).filterIsInstance<android.widget.SeekBar>()
+                .count { it.isShown && it.getTag(R.id.interaction_anchor)?.toString()?.startsWith("floating.color.rgb.") == true })
+            activity.onBackPressedDispatcher.onBackPressed()
+            settle()
+            assertEquals(id, activity.graph.viewModel.interactions.panel)
+            assertTrue(descendants(activity.window.decorView).any {
+                it.getTag(R.id.interaction_anchor) == "floating.color.custom" && it.isShown && it.isClickable
+            })
+            activity.onBackPressedDispatcher.onBackPressed()
+            settle()
+            assertNull(activity.graph.viewModel.interactions.panel)
+        }
     }
 
     @Suppress("DEPRECATION")
@@ -270,7 +418,7 @@ class MainActivityInteractionRecreationTest {
     }
 
     private fun openEditor(plainLrc: String = "[00:01.00]original") {
-        assertTrue(LyricsStorage.savePlainLyrics(context = context, title = "Song", artist = "Artist", duration = 180000L, album = "Album", plainLrc = plainLrc))
+        assertTrue(seedPlainLyrics(context = context, title = "Song", artist = "Artist", duration = 180000L, album = "Album", plainLrc = plainLrc))
         val host = activity.graph.uiHost
         host.localLyricsRow(host.savedLyricsState().lyrics.single()).performClick()
         await { latestDialogOrNull() is BottomSheetDialog && editorRowOrNull() != null }
@@ -316,7 +464,13 @@ class MainActivityInteractionRecreationTest {
         activity.graph.uiInvalidator.rebuildCurrentPage(animateContent = false, animateTabs = false)
         settle()
     }
-    private fun action(res: Int): View = descendants(activity.window.decorView).first { it.contentDescription == activity.getString(res) }
+    private fun action(res: Int): View = descendants(activity.window.decorView).first {
+        when (res) {
+            R.string.ui_reset_to_default -> it.getTag(R.id.interaction_anchor) == "floating.panel.reset"
+            R.string.ui_undo -> it.getTag(R.id.interaction_anchor) == "floating.panel.undo"
+            else -> it.contentDescription == activity.getString(res)
+        }
+    }
     private fun button(dialog: Dialog, res: Int): View = descendants(dialog.window!!.decorView).filterIsInstance<TextView>().first { it.text.toString().lineSequence().first() == activity.getString(res) }
     private fun latestDialogOrNull(): Dialog? = ShadowDialog.getLatestDialog()?.takeIf { it.isShowing }
     private fun latestDialog(): Dialog = requireNotNull(latestDialogOrNull())

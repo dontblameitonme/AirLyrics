@@ -260,7 +260,6 @@ struct CandidateBatchStats {
     returned: usize,
     accepted: usize,
     duplicates: usize,
-    /// Candidates the confidence policy refused (title-only or version-conflicting matches).
     rejected_evidence: usize,
 }
 
@@ -536,6 +535,7 @@ pub(crate) fn fetch_best_lyrics(
                 lrc: Some(found.lrc),
                 translated_lrc,
                 merged_lrc: Some(merged_lrc),
+                untimed_text: None,
                 error_type: None,
                 error: None,
             })
@@ -729,8 +729,6 @@ async fn find_usable_lyrics_with_backend<B: MusixmatchBackend>(
         ),
     );
 
-    // Breadth-first request rounds give every selected track a primary subtitle request before
-    // any track consumes its no-duration or commontrack fallbacks.
     'candidate_rounds: for request_round in 0..3 {
         for candidate in &selected {
             let Some(request) = candidate_subtitle_requests(&candidate.track, duration_seconds)
@@ -1145,8 +1143,6 @@ fn select_matcher_subtitle_requests(
         return requests;
     }
 
-    // The final request is the broadest title-only variant. Keep it even when the budget can
-    // accommodate only part of the deduplicated list.
     let broadest = requests.pop().expect("non-empty matcher request list");
     if limit == 1 {
         return vec![broadest];
@@ -1835,7 +1831,6 @@ mod tests {
         assert_eq!(pool.tracks.len(), 1);
         assert!(pool.best().expect("candidate").track.has_subtitles);
 
-        // A "(Live)" entry is a different recording: it must not be merged with the studio one.
         let mut flagged_pool = CandidatePool::default();
         flagged_pool.add(
             test_track(8, "Song (Live)", "Artist", "", 180, true, 80),
@@ -2025,7 +2020,6 @@ mod tests {
 
     #[test]
     fn missing_artist_and_version_differences_lower_certainty() {
-        // No artist to corroborate the title: nothing to show automatically.
         let mut no_artist_pool = CandidatePool::default();
         no_artist_pool.add(
             test_track(4, "Song", "Known Artist", "", 180, true, 70),
@@ -2033,7 +2027,6 @@ mod tests {
         );
         assert!(no_artist_pool.tracks.is_empty());
 
-        // A large duration difference alone does not reject when the performer matches.
         let mut duration_pool = CandidatePool::default();
         duration_pool.add(
             test_track(5, "Song", "Artist", "", 300, true, 70),
@@ -2121,7 +2114,6 @@ mod tests {
         );
 
         let ranked = pool.ranked();
-        // The artist-mismatched entry carries no corroborating evidence and never reaches ranking.
         assert_eq!(ranked.len(), 2);
         assert_eq!(ranked[0].track.track_id, 21);
         assert_eq!(ranked[1].track.track_id, 20);
@@ -2316,7 +2308,6 @@ pub(crate) async fn manual(
         Ok(serde_json::json!({"ok":true,"candidates":ranked(tracks,t)}))
     } else {
         let id = t.id.parse::<u64>().map_err(|_| "ParseError")?;
-        // Exact ID only: neither commontrack nor matcher may substitute another recording.
         let subtitle = match await_api(
             client.track_subtitle(TrackId::TrackId(id), SubtitleFormat::Lrc, None, None),
             lookup,

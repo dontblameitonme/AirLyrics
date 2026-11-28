@@ -6,14 +6,19 @@ import android.view.View
 import android.widget.TextView
 import com.andsi.airlyrics.core.model.LyricsSwitchAnimationMode
 
-/** Replays line-switch motion only while the sample lyric is on screen. */
+internal fun View.isPreviewFullyVisible(): Boolean {
+    if (!isAttachedToWindow || !isShown || windowVisibility != View.VISIBLE || width <= 0 || height <= 0) return false
+    val visible = Rect()
+    return getLocalVisibleRect(visible) && visible.left <= 0 && visible.top <= 0 &&
+        visible.right >= width && visible.bottom >= height
+}
+
 internal class FloatingPreviewSwitchLoop(
     private val view: TextView,
     private val shouldAnimate: () -> Boolean,
     private val play: () -> Unit,
     private val isVisible: () -> Boolean = {
-        view.isAttachedToWindow && view.isShown && view.windowVisibility == View.VISIBLE &&
-            view.getGlobalVisibleRect(Rect())
+        view.isPreviewFullyVisible()
     }
 ) {
     private var running = false
@@ -52,31 +57,10 @@ internal class FloatingPreviewSwitchLoop(
 internal fun FloatingPageScope.playPreviewSwitchAnimation() {
     val view = previewHandle?.lyricTextView ?: return
 
-    val duration: Long
-    val offset: Float
-    val scale: Float
-    when (switchAnimationMode()) {
-        LyricsSwitchAnimationMode.NONE -> {
-            duration = 0L
-            offset = 0f
-            scale = 1f
-        }
-        LyricsSwitchAnimationMode.FADE -> {
-            duration = FloatingPageTokens.PREVIEW_FADE_MS
-            offset = 0f
-            scale = 1f
-        }
-        LyricsSwitchAnimationMode.SLIDE_UP -> {
-            duration = FloatingPageTokens.PREVIEW_SLIDE_MS
-            offset = host.dp(FloatingPageTokens.PREVIEW_SLIDE_Y_DP).toFloat()
-            scale = 1f
-        }
-        LyricsSwitchAnimationMode.SCALE_FADE -> {
-            duration = FloatingPageTokens.PREVIEW_SCALE_FADE_MS
-            offset = 0f
-            scale = FloatingPageTokens.PREVIEW_SCALE_START
-        }
+    val durationMs = when (switchAnimationMode()) {
+        LyricsSwitchAnimationMode.NONE, LyricsSwitchAnimationMode.SPICY -> 0L
+        LyricsSwitchAnimationMode.FADE -> FloatingPageTokens.PREVIEW_FADE_MS
     }
 
-    host.animateFloatingPreviewText(view, duration, offset, scale)
+    host.animateFloatingPreviewText(view, durationMs)
 }

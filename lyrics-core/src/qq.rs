@@ -17,8 +17,11 @@ use crate::aliases::AliasEntry;
 
 const SMARTBOX_URL: &str = "https://c.y.qq.com/splcloud/fcgi-bin/smartbox_new.fcg";
 const SONG_DETAIL_URL: &str = "https://c.y.qq.com/v8/fcg-bin/fcg_play_single_song.fcg";
-const USER_AGENT: &str =
-    "AirLyrics/1.2.8 (+https://github.com/AirLyrics/AirLyrics; lyrics title resolver)";
+const USER_AGENT: &str = concat!(
+    "AirLyrics/",
+    env!("CARGO_PKG_VERSION"),
+    " (+https://github.com/AirLyrics/AirLyrics; lyrics title resolver)"
+);
 const MAX_SMARTBOX_CANDIDATES: usize = 4;
 const DURATION_WINDOW_MS: u64 = 2_000;
 const ALIAS_CONFIDENCE: f64 = 0.8;
@@ -30,8 +33,6 @@ pub(crate) struct QqCandidate {
     pub(crate) duration_ms: u64,
 }
 
-/// Resolves a romanised title to its CJK release title. Returns `None` when the title already
-/// carries CJK text (nothing to resolve) or when no candidate is close enough in running time.
 pub(crate) fn resolve_alias(
     title: &str,
     artist: &str,
@@ -62,10 +63,6 @@ pub(crate) fn resolve_alias(
     })
 }
 
-/// Accepts the candidate only when its artist credibly matches the player's artist, so a
-/// same-titled recording by another act cannot seed a wrong alias. The two sides are usually
-/// written in different scripts, so this is a conservative normalised containment check rather
-/// than an equality test; unresolvable pairs return `false` and no alias is registered.
 fn artist_matches(query_artist: &str, candidate_artists: &str) -> bool {
     fn normalise(value: &str) -> String {
         value
@@ -83,7 +80,6 @@ fn artist_matches(query_artist: &str, candidate_artists: &str) -> bool {
     candidate.contains(&query) || query.contains(&candidate)
 }
 
-/// Chooses the candidate whose running time is closest to the player's, within the window.
 fn pick_candidate(duration_ms: u64, candidates: &[QqCandidate]) -> Option<&QqCandidate> {
     candidates
         .iter()
@@ -241,8 +237,6 @@ mod tests {
         }
     }
 
-    /// Live check against the public endpoints (network); run with
-    /// `cargo test --lib -- --ignored live_smartbox`.
     #[test]
     #[ignore]
     fn live_smartbox_resolves_shouldnt_be() {
@@ -272,7 +266,6 @@ mod tests {
 
     #[test]
     fn artist_gate_rejects_unresolvable_scripts() {
-        // Same title, same duration, but the acts cannot be tied together: refuse.
         assert!(!artist_matches("Jay Chou", "莫叫姐姐"));
         assert!(!artist_matches("", "周杰伦"));
         assert!(!artist_matches("Jay Chou", ""));

@@ -1,58 +1,80 @@
 package com.andsi.airlyrics.ui.layout
 
 import android.annotation.SuppressLint
+import android.graphics.drawable.GradientDrawable
 import android.view.View
 import android.view.ViewGroup
-import android.widget.ScrollView
 import android.widget.LinearLayout
+import android.widget.ScrollView
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.children
+import com.andsi.airlyrics.ui.insets.remainingTopSystemInset
 import com.andsi.airlyrics.ui.model.MainUiHost
 import com.andsi.airlyrics.ui.navigation.createBottomTabs
 import com.andsi.airlyrics.ui.navigation.updateTabs
 
 @SuppressLint("ViewConstructor")
 internal class AdaptiveWindowLayout(private val host: MainUiHost, private val content: View) : ViewGroup(host) {
-    private var rail: Boolean? = null
+    private var rail = false
+    private var imeOverlap = 0
     private val tabs = createBottomTabs(host)
+    private val tabBackground = tabs.background as GradientDrawable
+    private val bottomCorners = tabBackground.cornerRadii
     private val bottomHorizontalPadding = tabs.paddingLeft
     private val labelHorizontalPadding = host.tabViews.values.first().paddingLeft
-    private val railScroll = ScrollView(host).apply { isFillViewport = false }
-    private var navigation: View = tabs
+    private val navigation = ScrollView(host).apply {
+        isFillViewport = true
+        isVerticalScrollBarEnabled = false
+        overScrollMode = OVER_SCROLL_NEVER
+        addView(tabs)
+    }
 
     init {
         addView(content)
-        addView(tabs)
+        addView(navigation)
         updateTabs(host, animate = false)
+        ViewCompat.setOnApplyWindowInsetsListener(this) { _, insets ->
+            val safe = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+            val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
+            val overlap = (ime.bottom - safe.bottom).coerceAtLeast(0)
+            if (overlap != imeOverlap) {
+                imeOverlap = overlap
+                requestLayout()
+            }
+            setPadding(safe.left, remainingTopSystemInset(safe.top), safe.right, maxOf(safe.bottom, ime.bottom))
+            insets
+        }
+        post { ViewCompat.requestApplyInsets(this) }
     }
 
     private fun configureNavigation(useRail: Boolean) {
         if (rail == useRail) return
-        if (tabs.parent === railScroll) railScroll.removeView(tabs) else removeView(tabs)
-        removeView(railScroll)
-        val row = requireNotNull(host.tabRow)
-        tabs.setPadding(if (useRail) host.dp(2) else bottomHorizontalPadding, tabs.paddingTop,
-            if (useRail) host.dp(2) else bottomHorizontalPadding, tabs.paddingBottom)
-        host.tabViews.values.forEach { label ->
-            val horizontal = if (useRail) host.dp(2) else labelHorizontalPadding
-            label.setPadding(horizontal, label.paddingTop, horizontal, label.paddingBottom)
-        }
-        row.orientation = if (useRail) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
-        for (index in 0 until row.childCount) {
-            row.getChildAt(index).layoutParams = if (useRail) {
-                LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
-            } else LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f)
-        }
-        navigation = if (useRail) railScroll.also { it.addView(tabs) } else tabs
-        addView(navigation)
         rail = useRail
+        val horizontal = if (useRail) host.dp(2) else bottomHorizontalPadding
+        tabs.setPadding(horizontal, tabs.paddingTop, horizontal, tabs.paddingBottom)
+        tabBackground.cornerRadii = if (useRail) null else bottomCorners
+        host.tabViews.values.forEach { label ->
+            val inset = if (useRail) host.dp(2) else labelHorizontalPadding
+            label.setPadding(inset, label.paddingTop, inset, label.paddingBottom)
+        }
+        val row = requireNotNull(host.tabRow)
+        row.orientation = if (useRail) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
+        row.children.forEach { slot ->
+            slot.layoutParams = if (useRail) {
+                LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
+            } else {
+                LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f)
+            }
+        }
         updateTabs(host, animate = false)
     }
 
-    private fun updateWindowSpec(width: Float, height: Float) {
-        val old = host.windowLayout
+    private fun windowSpec(widthDp: Float, heightDp: Float): WindowLayoutSpec {
+        val current = host.windowLayout
         val scale = resources.configuration.fontScale
-        if (old.width != width || old.height != height || old.fontScale != scale) {
-            host.windowLayout = WindowLayoutSpec(width, height, scale)
-        }
+        if ((current.widthDp == widthDp) && (current.heightDp == heightDp) && (current.fontScale == scale)) return current
+        return WindowLayoutSpec(widthDp, heightDp, scale).also { host.windowLayout = it }
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
@@ -61,12 +83,11 @@ internal class AdaptiveWindowLayout(private val host: MainUiHost, private val co
         val availableWidth = (width - paddingLeft - paddingRight).coerceAtLeast(0)
         val availableHeight = (height - paddingTop - paddingBottom).coerceAtLeast(0)
         val density = resources.displayMetrics.density
-        val useRail = availableWidth / density >= 600f
-        configureNavigation(useRail)
+        val layout = windowSpec(availableWidth / density, (availableHeight + imeOverlap) / density)
+        configureNavigation(layout.railWidthDp > 0)
         // The lyrics page is the home screen; other pages open from its menu, so the
         // tab bar / rail stays hidden and reserves no space.
         navigation.visibility = GONE
-        updateWindowSpec(availableWidth / density, availableHeight / density)
         content.measure(
             MeasureSpec.makeMeasureSpec(availableWidth, MeasureSpec.EXACTLY),
             MeasureSpec.makeMeasureSpec(availableHeight, MeasureSpec.EXACTLY)

@@ -3,17 +3,21 @@ package com.andsi.airlyrics.app.host
 import android.annotation.SuppressLint
 import android.animation.Animator
 import android.animation.AnimatorListenerAdapter
+import android.animation.ObjectAnimator
 import android.animation.ValueAnimator
 import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.Color
+import android.graphics.Rect
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.text.Editable
 import android.text.InputType
+import android.text.Spanned
+import android.text.style.ForegroundColorSpan
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
-import android.view.WindowManager
 import android.view.animation.DecelerateInterpolator
 import android.view.animation.OvershootInterpolator
 import android.view.animation.PathInterpolator
@@ -24,9 +28,10 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.appcompat.widget.AppCompatEditText
 import androidx.core.graphics.ColorUtils
-import androidx.core.view.ViewCompat
-import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.doOnNextLayout
+import androidx.core.view.isVisible
 import androidx.core.widget.doAfterTextChanged
+import androidx.core.widget.doOnTextChanged
 import androidx.core.widget.NestedScrollView
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
@@ -37,6 +42,11 @@ import com.andsi.airlyrics.core.model.ButtonStyle
 import com.andsi.airlyrics.core.model.displayText
 import com.andsi.airlyrics.design.tokens.AirUiTokens
 import com.andsi.airlyrics.lyrics.parser.LrcParser
+import com.andsi.airlyrics.lyrics.WordByWordLine
+import com.andsi.airlyrics.lyrics.WordByWordSegment
+import com.andsi.airlyrics.lyrics.WordLyricsDocument
+import com.andsi.airlyrics.lyrics.WordLyricsTextEditor
+import com.andsi.airlyrics.lyrics.storage.LyricsStorage
 import com.andsi.airlyrics.ui.components.AirTonalButtonTone
 import com.andsi.airlyrics.ui.components.airTonalButtonStyle
 import com.andsi.airlyrics.ui.components.airIconView
@@ -51,22 +61,19 @@ import com.andsi.airlyrics.ui.theme.colorStroke
 import com.andsi.airlyrics.ui.theme.colorSurfaceLight
 import com.andsi.airlyrics.ui.theme.colorTextMuted
 import com.andsi.airlyrics.ui.theme.colorTextStrong
-import com.google.android.material.bottomsheet.BottomSheetBehavior
-import com.google.android.material.bottomsheet.BottomSheetDialog
 import java.text.DateFormat
 import java.util.Date
 import kotlin.math.roundToInt
 
-/** The plain LRC editor keeps its original text in the session until the sheet's Save action. */
 @Suppress("DEPRECATION")
 internal fun MainActivityUiHost.showLocalLyricsEditorSheet(session: EditorSession): EditorDialogBinding {
-    val document = EditableLrcDocument.from(session.text)
+    val wordByWord = session.target == LyricsStorage.LocalLyricsEditTarget.WORD_BY_WORD
+    var showingText = session.showsTextEditor
+    var timelineText = session.text.takeUnless { showingText }
+    fun timelineDocument(text: String): EditableLrcDocument =
+        if (wordByWord) EditableLrcDocument.fromWords(text) else EditableLrcDocument.from(text)
     var closeLineEditor: () -> Boolean = { false }
-    val dialog = object : BottomSheetDialog(this, R.style.ThemeOverlay_AirLyrics_LyricsSources) {
-        override fun cancel() {
-            if (!closeLineEditor()) super.cancel()
-        }
-    }
+    val dialog = LyricsEditorBottomSheet(this) { closeLineEditor() }
     val sheet = FrameLayout(this).apply {
         clipChildren = false
         clipToPadding = false
@@ -118,18 +125,28 @@ internal fun MainActivityUiHost.showLocalLyricsEditorSheet(session: EditorSessio
     }
     content.addView(header, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(14) })
 
+    var selectMode: (Boolean) -> Unit = {}
+    val modeSwitch = if (session.item.isUntimed) null else {
+        LyricsEditorModeSwitch(this, session.bulkEditing) { selectMode(it) }.also {
+            content.addView(it.view, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
+        }
+    }
+
     val list = RecyclerView(this).apply {
         layoutManager = LinearLayoutManager(this@showLocalLyricsEditorSheet)
-        // Row editing and action disclosure notify independently; only explicit insertion animates.
         itemAnimator = null
         overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
         setPadding(dp(6), dp(6), dp(6), dp(6))
         clipToPadding = false
+    }
+    val editorBody = FrameLayout(this).apply {
         background = GradientDrawable().apply {
             cornerRadius = dp(AirUiTokens.Radius.Sm).toFloat()
             setColor(colorSurfaceLight)
             setStroke(dp(AirUiTokens.Stroke.Hairline), colorStroke)
         }
+        clipToOutline = true
+        addView(list, FrameLayout.LayoutParams(-1, -1))
     }
     val overlay = FrameLayout(this).apply {
         visibility = View.GONE
@@ -137,55 +154,80 @@ internal fun MainActivityUiHost.showLocalLyricsEditorSheet(session: EditorSessio
         clipToPadding = false
     }
     lateinit var lineEditor: FloatingLineEditor
-    var onDocumentChanged: (Boolean) -> Unit = {}
+    var onDocumentChanged: () -> Unit = {}
     val rows = LrcRowsAdapter(
-        this, document,
+        this,
+        timelineText?.let(::timelineDocument) ?: EditableLrcDocument.from(""),
         onAction = { row, anchor, insert -> lineEditor.open(row, anchor, insert) },
-        onDelete = { onDocumentChanged(false) }
+        onDelete = { onDocumentChanged() },
     )
     list.adapter = rows
-    val maxListHeight = (resources.displayMetrics.heightPixels * 0.84f).toInt() - dp(220)
-    var imeInset = 0
-    var listHeightAnimator: ValueAnimator? = null
-    fun listHeight(): Int {
-        val preferred = (rows.itemCount * dp(64)).coerceAtLeast(dp(86))
-            .coerceAtMost(maxListHeight.coerceAtLeast(dp(86)))
-        val available = resources.displayMetrics.heightPixels - imeInset - dp(220)
-        return preferred.coerceAtMost(available.coerceAtLeast(dp(76)))
-    }
-    fun updateListHeight(animate: Boolean = false) {
-        val height = listHeight()
-        val current = list.layoutParams.height
-        val previous = listHeightAnimator
-        listHeightAnimator = null
-        previous?.cancel()
-        if (current == height) return
-        if (!animate || !ValueAnimator.areAnimatorsEnabled() || !list.isAttachedToWindow) {
-            list.layoutParams = list.layoutParams.apply { this.height = height }
-            return
+    var captureRaw: () -> Unit = {}
+    var queueTextPosition: () -> Unit = {}
+    val rawInput = object : AppCompatEditText(this) {
+        override fun onSelectionChanged(selStart: Int, selEnd: Int) {
+            super.onSelectionChanged(selStart, selEnd)
+            queueTextPosition()
         }
-        val motion = ValueAnimator.ofInt(current, height).apply {
-            duration = 235L
-            interpolator = PathInterpolator(0.2f, 0f, 0f, 1f)
-            addUpdateListener { animation ->
-                val next = animation.animatedValue as Int
-                if (list.layoutParams.height != next) {
-                    list.layoutParams = list.layoutParams.apply { this.height = next }
-                }
-            }
-            addListener(object : AnimatorListenerAdapter() {
-                override fun onAnimationEnd(animation: Animator) {
-                    if (listHeightAnimator === animation) {
-                        listHeightAnimator = null
-                        list.layoutParams = list.layoutParams.apply { this.height = height }
-                    }
-                }
-            })
-        }
-        listHeightAnimator = motion
-        motion.start()
+    }.apply {
+        isSaveEnabled = session.access == null
+        hint = getString(R.string.ui_lyrics)
+        contentDescription = getString(R.string.ui_lyrics)
+        textSize = AirUiTokens.TextSize.Body
+        gravity = Gravity.TOP or Gravity.START
+        inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+        if (!session.item.isUntimed) typeface = Typeface.MONOSPACE
+        setHorizontallyScrolling(false)
+        setTextColor(colorTextStrong)
+        setHintTextColor(colorTextMuted)
+        setPadding(dp(12), dp(12), dp(12), dp(12))
+        setLineSpacing(dp(4).toFloat(), 1f)
+        background = null
     }
-    content.addView(list, LinearLayout.LayoutParams(-1, listHeight()))
+    val textPane = NestedScrollView(this).apply {
+        isFillViewport = true
+        overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
+        val translation = session.untimedTranslation?.takeIf { session.item.isUntimed }
+        if (translation == null) {
+            addView(rawInput, ViewGroup.LayoutParams(-1, -2))
+        } else {
+            addView(LinearLayout(this@showLocalLyricsEditorSheet).apply {
+                orientation = LinearLayout.VERTICAL
+                rawInput.minLines = 8
+                addView(rawInput, LinearLayout.LayoutParams(-1, -2))
+                addView(TextView(this@showLocalLyricsEditorSheet).apply {
+                    text = getString(R.string.search_translation)
+                    textSize = AirUiTokens.TextSize.Caption
+                    setTextColor(colorTextMuted)
+                    setPadding(dp(12), dp(8), dp(12), dp(4))
+                })
+                addView(TextView(this@showLocalLyricsEditorSheet).apply {
+                    text = translation
+                    textSize = AirUiTokens.TextSize.Body
+                    setTextColor(colorTextStrong)
+                    setTextIsSelectable(true)
+                    setPadding(dp(12), 0, dp(12), dp(12))
+                })
+            }, ViewGroup.LayoutParams(-1, -2))
+        }
+    }
+    if (showingText) {
+        list.visibility = View.GONE
+        editorBody.addView(textPane, FrameLayout.LayoutParams(-1, -1))
+    }
+    var animatedPane: View? = null
+    val initialRows = if (showingText) session.text.lineSequence().take(9).count() else rows.itemCount
+    val preferredEditorHeight = if (modeSwitch == null) dp(280) else dp((initialRows.coerceAtMost(9) * 64).coerceAtLeast(280))
+    content.addView(editorBody, LinearLayout.LayoutParams(-1, preferredEditorHeight, 1f))
+    val bulkError = TextView(this).apply {
+        visibility = if (modeSwitch != null) View.INVISIBLE else View.GONE
+        setText(R.string.ui_lyrics_bulk_empty)
+        textSize = AirUiTokens.TextSize.Caption
+        setTextColor(colorDanger)
+        setPadding(dp(6), dp(6), dp(6), 0)
+        accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+    }
+    content.addView(bulkError, LinearLayout.LayoutParams(-1, -2))
 
     session.access?.let { access ->
         content.addView(TextView(this).apply {
@@ -210,8 +252,10 @@ internal fun MainActivityUiHost.showLocalLyricsEditorSheet(session: EditorSessio
         editorSession.cancel()
         dialog.dismiss()
     }
+    var reportBulkError: (List<Int>) -> Unit = {}
     val save = sheetButton(getString(R.string.ui_save_changes), AirTonalButtonTone.SELECTED) {
-        editorSession.save()
+        if (showingText) captureRaw()
+        editorSession.save(reportBulkError)
     }
     buttons += cancel
     buttons += save
@@ -219,71 +263,227 @@ internal fun MainActivityUiHost.showLocalLyricsEditorSheet(session: EditorSessio
     footer.addView(save, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(8) })
     content.addView(footer, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
 
-    val entranceParts = listOf(header, list, footer)
-    if (ValueAnimator.areAnimatorsEnabled()) entranceParts.forEachIndexed { index, view ->
-        view.alpha = 0.72f
-        view.translationY = dp(6 + index * 2).toFloat()
+    var restoringText = false
+    fun updateSaveAvailability(busy: Boolean) {
+        save.isEnabled = !busy && (!session.item.isUntimed || !rawInput.text.isNullOrBlank() ||
+            !session.untimedTranslation.isNullOrBlank())
+        save.alpha = if (save.isEnabled) 1f else 0.5f
+    }
+
+    val cursorBounds = Rect()
+    fun revealTextCursor(offset: Int = rawInput.selectionEnd) {
+        val layout = rawInput.layout ?: return
+        if (!showingText || (offset < 0)) return
+        val line = layout.getLineForOffset(offset.coerceAtMost(rawInput.length()))
+        val padding = rawInput.totalPaddingTop
+        val margin = dp(8)
+        val lineTop = padding + layout.getLineTop(line)
+        val lineBottom = padding + layout.getLineBottom(line)
+        cursorBounds.left = 0
+        cursorBounds.top = (lineTop - margin).coerceAtLeast(0)
+        cursorBounds.right = 1
+        cursorBounds.bottom = (lineBottom + margin).coerceAtMost(rawInput.height)
+        textPane.offsetDescendantRectToMyCoords(rawInput, cursorBounds)
+        val scrollY = textPane.scrollY
+        val visibleTop = scrollY + textPane.paddingTop
+        val visibleBottom = scrollY + (textPane.height - textPane.paddingBottom)
+        when {
+            cursorBounds.bottom > visibleBottom -> textPane.scrollBy(0, cursorBounds.bottom - visibleBottom)
+            cursorBounds.top < visibleTop -> textPane.scrollBy(0, cursorBounds.top - visibleTop)
+        }
+    }
+
+    var errorShake: ObjectAnimator? = null
+    fun clearBulkError() {
+        if (bulkError.isVisible) {
+            bulkError.animate().cancel()
+            errorShake?.cancel()
+            bulkError.translationX = 0f
+            bulkError.visibility = View.INVISIBLE
+        }
+    }
+
+    fun showBulkError(lines: List<Int>) {
+        val line = lines.firstOrNull()
+        val message = if (line == null) getString(R.string.ui_lyrics_bulk_empty)
+            else getString(R.string.ui_lyrics_bulk_invalid_line, line)
+        val firstDisplay = !bulkError.isVisible
+        val changed = firstDisplay || (bulkError.text != message)
+        if (bulkError.text != message) bulkError.text = message
+        if (firstDisplay) {
+            bulkError.visibility = View.VISIBLE
+            bulkError.alpha = 1f
+            bulkError.translationY = 0f
+            if (ValueAnimator.areAnimatorsEnabled()) {
+                bulkError.alpha = 0.55f
+                bulkError.translationY = -dp(3).toFloat()
+                bulkError.animate().alpha(1f).translationY(0f)
+                    .setDuration(AirUiTokens.Layout.FastFadeMs).start()
+            }
+        }
+
+        errorShake?.cancel()
+        if (ValueAnimator.areAnimatorsEnabled()) {
+            val distance = dp(5).toFloat()
+            errorShake = ObjectAnimator.ofFloat(bulkError, View.TRANSLATION_X,
+                bulkError.translationX, -distance, distance, -distance * 0.45f, 0f
+            ).apply { duration = 225L; start() }
+        } else {
+            bulkError.translationX = 0f
+        }
+
+        if (changed && (line != null)) {
+            val text = rawInput.text ?: return
+            val offset = sourceNewline.findAll(text).take(line - 1).lastOrNull()?.range?.last?.plus(1) ?: 0
+            if ((rawInput.selectionStart != offset) || (rawInput.selectionEnd != offset)) {
+                rawInput.setSelection(offset)
+            }
+            revealTextCursor(offset)
+        }
+    }
+    reportBulkError = ::showBulkError
+
+    val saveTextPosition = Runnable {
+        val current = editorSession.state.value?.takeIf { it.id == session.id } ?: return@Runnable
+        if (showingText && !restoringText) {
+            editorSession.edit(current.text, rawInput.selectionStart, rawInput.selectionEnd, textPane.scrollY)
+        }
+    }
+    queueTextPosition = {
+        if (showingText && !restoringText) {
+            textPane.removeCallbacks(saveTextPosition)
+            textPane.postDelayed(saveTextPosition, 140L)
+        }
+    }
+    captureRaw = {
+        if (showingText && !restoringText && (editorSession.state.value?.id == session.id)) {
+            textPane.removeCallbacks(saveTextPosition)
+            editorSession.edit(rawInput.text.toString(), rawInput.selectionStart, rawInput.selectionEnd, textPane.scrollY)
+            updateSaveAvailability(editorSession.state.value?.busy == true)
+        }
+    }
+    var changedStart = 0
+    var changedEnd = 0
+    rawInput.doOnTextChanged { _, start, _, count ->
+        changedStart = start
+        changedEnd = start + count
+    }
+    rawInput.doAfterTextChanged {
+        if ((it != null) && !session.item.isUntimed) {
+            tintEditorTags(it, changedStart, changedEnd, colorTextMuted)
+        }
+        if (!restoringText) {
+            clearBulkError()
+            if (rawInput.isFocused) rawInput.post { if (rawInput.isFocused) revealTextCursor() }
+        }
+        captureRaw()
+    }
+    textPane.setOnScrollChangeListener { _, _, _, _, _ -> queueTextPosition() }
+    rawInput.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+        override fun onViewAttachedToWindow(v: View) { interactionUi.snapshot(v, captureRaw) }
+        override fun onViewDetachedFromWindow(v: View) {
+            textPane.removeCallbacks(saveTextPosition)
+            interactionUi.forgetSnapshot(v)
+        }
+    })
+
+    fun showText(next: EditorSession) {
+        restoringText = true
+        if (rawInput.text.toString() != next.text) rawInput.setText(next.text)
+        val start = next.selectionStart.coerceIn(0, rawInput.length())
+        val end = next.selectionEnd.coerceIn(0, rawInput.length())
+        rawInput.setSelection(start, end)
+        restoringText = false
+        textPane.doOnNextLayout {
+            if (showingText && (rawInput.selectionStart == start) && (rawInput.selectionEnd == end) &&
+                (rawInput.text?.toString() == next.text)
+            ) {
+                restoringText = true
+                textPane.scrollTo(0, next.scrollY)
+                restoringText = false
+            }
+        }
+    }
+
+    fun restoreTimelineScroll(scrollY: Int) {
+        list.doOnNextLayout { if (!showingText && (scrollY > 0)) list.scrollBy(0, scrollY) }
+    }
+
+    fun captureTimelinePosition() {
+        if (showingText) return
+        val current = editorSession.state.value?.takeIf { it.id == session.id } ?: return
+        editorSession.edit(current.text, 0, 0, list.computeVerticalScrollOffset())
+    }
+    interactionUi.snapshot(list, ::captureTimelinePosition)
+
+    selectMode = change@{ bulkEditing ->
+        if (showingText == bulkEditing) return@change
+        if (showingText) captureRaw() else captureTimelinePosition()
+        val next = editorSession.switchMode(bulkEditing, ::showBulkError)
+        if (next == null) {
+            modeSwitch?.select(showingText)
+            return@change
+        }
+        showingText = next.bulkEditing
+        clearBulkError()
+        modeSwitch?.select(showingText)
+        animatedPane?.let { pane ->
+            pane.animate().cancel()
+            pane.alpha = 1f
+            pane.translationX = 0f
+        }
+        if (showingText) {
+            list.visibility = View.GONE
+            editorBody.addView(textPane, FrameLayout.LayoutParams(-1, -1))
+            showText(next)
+        } else {
+            rawInput.clearFocus()
+            getSystemService(InputMethodManager::class.java)?.hideSoftInputFromWindow(rawInput.windowToken, 0)
+            editorBody.removeView(textPane)
+            list.visibility = View.VISIBLE
+            if (timelineText != next.text) {
+                timelineText = next.text
+                rows.replaceDocument(timelineDocument(next.text))
+                (list.layoutManager as LinearLayoutManager).scrollToPosition(0)
+                restoreTimelineScroll(next.timelineScrollY)
+            }
+        }
+        animatedPane = (if (showingText) textPane else list).also { revealEditorPane(it, showingText) }
     }
 
     sheet.addView(overlay, FrameLayout.LayoutParams(-1, -1))
-    onDocumentChanged = { inserted ->
-        val text = document.serialize()
+    onDocumentChanged = {
+        val text = rows.document.serialize()
+        timelineText = text
         editorSession.edit(text, 0, 0, list.computeVerticalScrollOffset())
-        updateListHeight(inserted)
     }
-    lineEditor = FloatingLineEditor(this, sheet, overlay, document, rows, onDocumentChanged)
+    lineEditor = FloatingLineEditor(this, sheet, overlay, rows, { dialog.visibleHeight }, onDocumentChanged)
     closeLineEditor = lineEditor::close
     list.addOnScrollListener(object : RecyclerView.OnScrollListener() {
-        override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
-            if (dy == 0) return
-            val current = editorSession.state.value ?: return
-            editorSession.edit(
-                current.text,
-                current.selectionStart,
-                current.selectionEnd,
-                recyclerView.computeVerticalScrollOffset()
-            )
+        override fun onScrollStateChanged(recyclerView: RecyclerView, newState: Int) {
+            if (newState == RecyclerView.SCROLL_STATE_IDLE) captureTimelinePosition()
         }
     })
+
     sheet.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> lineEditor.reposition() }
-    ViewCompat.setOnApplyWindowInsetsListener(sheet) { _, insets ->
-        imeInset = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom
-        updateListHeight()
-        insets
+    editorBody.addOnLayoutChangeListener { _, _, top, _, bottom, _, oldTop, _, oldBottom ->
+        val height = bottom - top
+        val oldHeight = oldBottom - oldTop
+        if (showingText && rawInput.isFocused && (height < oldHeight)) {
+            editorBody.post { if (rawInput.isFocused) revealTextCursor() }
+        }
     }
 
-    dialog.setContentView(sheet)
+    dialog.setEditorContent(sheet)
     dialog.setOnShowListener {
-        dialog.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
-        dialog.behavior.apply {
-            maxWidth = dp(640)
-            skipCollapsed = true
-            state = BottomSheetBehavior.STATE_EXPANDED
-        }
-        dialog.findViewById<View>(com.google.android.material.R.id.design_bottom_sheet)?.apply {
-            backgroundTintList = null
-            background = null
-            stateListAnimator = null
-            elevation = 0f
-            outlineProvider = null
-        }
-        dialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
-        if (ValueAnimator.areAnimatorsEnabled()) {
-            entranceParts.forEachIndexed { index, view ->
-                view.animate().alpha(1f).translationY(0f)
-                    .setStartDelay(index * 28L).setDuration(175L)
-                    .setInterpolator(PathInterpolator(0.2f, 0f, 0f, 1f)).start()
-            }
-        } else {
-            entranceParts.forEach { it.alpha = 1f; it.translationY = 0f }
-        }
-        list.post { list.scrollBy(0, session.scrollY) }
-        ViewCompat.requestApplyInsets(sheet)
+        if (showingText) showText(session) else restoreTimelineScroll(session.timelineScrollY)
+        updateSaveAvailability(session.busy)
     }
     dialog.setOnDismissListener {
-        listHeightAnimator?.cancel()
-        listHeightAnimator = null
-        entranceParts.forEach { it.animate().cancel() }
+        animatedPane?.animate()?.cancel()
+        bulkError.animate().cancel()
+        errorShake?.cancel()
+        interactionUi.forgetSnapshot(list)
         lineEditor.dispose()
         interactionUi.forget(dialog)
         if (!interactionUi.releasing && !activity.isChangingConfigurations && !activity.isDestroyed &&
@@ -292,12 +492,55 @@ internal fun MainActivityUiHost.showLocalLyricsEditorSheet(session: EditorSessio
     }
     interactionUi.register(dialog, dialog::dismiss)
     dialog.show()
-    return EditorDialogBinding(session.id, dialog) { busy ->
-        rows.enabled = !busy
-        buttons.forEach { it.isEnabled = !busy; it.alpha = if (busy) 0.55f else 1f }
-        dialog.setCancelable(!busy)
-        dialog.behavior.isDraggable = !busy
+    return EditorDialogBinding(
+        session.id,
+        dialog,
+        setBusy = { busy ->
+            rows.enabled = !busy
+            rawInput.isEnabled = !busy
+            modeSwitch?.setInteractive(!busy)
+            buttons.forEach { it.isEnabled = !busy; it.alpha = if (busy) 0.55f else 1f }
+            updateSaveAvailability(busy)
+            dialog.setCancelable(!busy)
+            dialog.behavior.isDraggable = !busy
+        },
+        showBulkError = ::showBulkError,
+    )
+}
+
+private val sourceNewline = Regex("\\r\\n|\\n|\\r")
+
+private const val SOURCE_TIME_PATTERN = """\d+:\d{2}(?:[.:]\d{1,3})?"""
+private val sourceTag = Regex(
+    """(?<!\\)(?:\[(?:(?:bg )?$SOURCE_TIME_PATTERN(?:-$SOURCE_TIME_PATTERN)?|text|tr(?:-words|-lrc)?|meta)]|<$SOURCE_TIME_PATTERN(?:-$SOURCE_TIME_PATTERN)?>)""",
+)
+
+private class SourceTagSpan(color: Int) : ForegroundColorSpan(color)
+
+private fun tintEditorTags(text: Editable, editStart: Int, editEnd: Int, color: Int) {
+    var start = editStart.coerceIn(0, text.length)
+    var end = editEnd.coerceIn(start, text.length)
+    while ((start > 0) && (text[start - 1] != '\n') && (text[start - 1] != '\r')) start--
+    while ((end < text.length) && (text[end] != '\n') && (text[end] != '\r')) end++
+    text.getSpans(start, end, SourceTagSpan::class.java).forEach(text::removeSpan)
+    sourceTag.findAll(text.substring(start, end)).forEach { match ->
+        text.setSpan(
+            SourceTagSpan(color),
+            start + match.range.first,
+            start + match.range.last + 1,
+            Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
+        )
     }
+}
+
+private fun MainActivityUiHost.revealEditorPane(pane: View, towardText: Boolean) {
+    if (!ValueAnimator.areAnimatorsEnabled()) return
+    val fromRight = towardText == (pane.layoutDirection != View.LAYOUT_DIRECTION_RTL)
+    pane.translationX = dp(AirUiTokens.Layout.LyricsSlideDistanceDp) * if (fromRight) 1f else -1f
+    pane.alpha = 0.84f
+    pane.animate().translationX(0f).alpha(1f)
+        .setDuration(AirUiTokens.Layout.LyricsFadeMs)
+        .setInterpolator(PathInterpolator(0.23f, 1f, 0.32f, 1f)).start()
 }
 
 private fun roundedFill(color: Int, radiusPx: Int) = GradientDrawable().apply {
@@ -323,15 +566,27 @@ private fun MainActivityUiHost.sheetButton(
 
 private class LrcRowsAdapter(
     private val host: MainActivityUiHost,
-    private val document: EditableLrcDocument,
+    document: EditableLrcDocument,
     private val onAction: (EditableLrcDocument.Row?, View, Boolean) -> Unit,
-    private val onDelete: () -> Unit
+    private val onDelete: () -> Unit,
 ) : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
-    private val visibleRows = document.rows.filter(EditableLrcDocument.Row::isVisible).toMutableList()
+    var document = document
+        private set
+    private val visibleRows = document.rows.filterTo(mutableListOf(), EditableLrcDocument.Row::isVisible)
     private val pendingInserted = mutableSetOf<EditableLrcDocument.Row>()
     private var list: RecyclerView? = null
     private var expanded: EditableLrcDocument.Row? = null
     var enabled = true
+
+    @SuppressLint("NotifyDataSetChanged")
+    fun replaceDocument(replacement: EditableLrcDocument) {
+        document = replacement
+        visibleRows.clear()
+        replacement.rows.filterTo(visibleRows, EditableLrcDocument.Row::isVisible)
+        expanded = null
+        pendingInserted.clear()
+        notifyDataSetChanged()
+    }
 
     override fun getItemCount(): Int = visibleRows.size.coerceAtLeast(1)
     override fun getItemViewType(position: Int): Int = when {
@@ -392,7 +647,7 @@ private class LrcRowsAdapter(
         lyric.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         container.addView(line, LinearLayout.LayoutParams(-1, -2))
 
-        val reveal = ActionReveal(host)
+        val reveal = FrameLayout(host).apply { visibility = View.GONE }
         val actions = LinearLayout(host).apply { gravity = Gravity.CENTER_VERTICAL }
         val edit = actionButton(host, R.string.ui_edit_line) {
             if (enabled) visibleRows.getOrNull(holderPosition(container))?.let { onAction(it, container, false) }
@@ -435,9 +690,19 @@ private class LrcRowsAdapter(
         (list?.findContainingViewHolder(view)?.bindingAdapterPosition ?: RecyclerView.NO_POSITION)
 
     private fun refreshExpansion(row: EditableLrcDocument.Row) {
+        val recycler = list ?: return
         val index = visibleRows.indexOf(row)
         if (index < 0) return
-        (list?.findViewHolderForAdapterPosition(index) as? RowHolder)?.animateExpansion(expanded === row)
+        val holder = recycler.findViewHolderForAdapterPosition(index) as? RowHolder ?: return
+        val open = expanded === row
+        holder.showActions(open, animate = true)
+        if (open) {
+            recycler.doOnNextLayout {
+                if (expanded !== row) return@doOnNextLayout
+                val current = recycler.findViewHolderForAdapterPosition(visibleRows.indexOf(row)) as? RowHolder
+                current?.scrollActionsIntoView(recycler)
+            }
+        }
     }
 
     override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int) {
@@ -466,7 +731,7 @@ private class LrcRowsAdapter(
         onDelete()
     }
 
-    fun insertAfter(anchor: EditableLrcDocument.Row?, timestamp: String, lyric: String) {
+    fun insertAfter(anchor: EditableLrcDocument.Row?, timestamp: String, lyric: String, wordLine: WordByWordLine? = null) {
         val wasEmpty = visibleRows.isEmpty()
         val added: EditableLrcDocument.Row
         val insertIndex: Int
@@ -481,12 +746,12 @@ private class LrcRowsAdapter(
             added = document.insertAfter(documentIndex, timestamp, lyric)
             insertIndex = visibleIndex + 1
         }
+        added.wordLine = wordLine
         visibleRows.add(insertIndex, added)
         val manager = list?.layoutManager as? LinearLayoutManager
         val visibleInsert = manager != null && insertIndex in
             manager.findFirstVisibleItemPosition()..(manager.findLastVisibleItemPosition() + 1)
         if (visibleInsert) pendingInserted += added
-        // The first lyric replaces the empty-state action at the same adapter position.
         if (wasEmpty) notifyItemChanged(0) else notifyItemInserted(insertIndex)
         if (visibleInsert) list?.handler?.postDelayed({ pendingInserted.remove(added) }, 400L)
     }
@@ -503,18 +768,18 @@ private class LrcRowsAdapter(
         private val insertion: InsertReveal,
         private val lyricView: TextView,
         private val timeView: TextView?,
-        private val reveal: ActionReveal?,
+        private val reveal: FrameLayout?,
         private val actions: View?
     ) : RecyclerView.ViewHolder(insertion) {
-        private var animator: ValueAnimator? = null
         private var insertionAnimator: ValueAnimator? = null
         private var startInsertion: Runnable? = null
         fun bind(row: EditableLrcDocument.Row, expanded: Boolean, inserted: Boolean) {
             stopAnimation()
-            lyricView.text = row.lyric
-            timeView?.text = row.timestamp
+            lyricView.text = listOfNotNull(row.lyric, row.wordLine?.translatedText?.takeIf { it.isNotBlank() }).joinToString("\n")
+            timeView?.text = listOfNotNull(row.timestamp,
+                lyricView.context.getString(R.string.ui_lyrics_background).takeIf { row.wordLine?.isBackground == true }).joinToString("\n")
             insertion.setRowDescription(if (row.isTimed) "${row.timestamp}, ${row.lyric}" else row.raw)
-            reveal?.showProgress(if (expanded) 1f else 0f)
+            showActions(expanded)
             if (inserted) {
                 insertion.showProgress(0f)
                 val start = Runnable {
@@ -548,29 +813,31 @@ private class LrcRowsAdapter(
             motion.start()
         }
 
-        fun animateExpansion(open: Boolean) {
+        fun showActions(open: Boolean, animate: Boolean = false) {
             val panel = reveal ?: return
-            stopAnimation()
-            val target = if (open) 1f else 0f
-            if (!ValueAnimator.areAnimatorsEnabled() || !itemView.isAttachedToWindow) {
-                panel.showProgress(target, actions)
-                return
+            val content = actions ?: return
+            content.animate().cancel()
+            panel.isVisible = open
+            content.alpha = 1f
+            content.translationY = 0f
+            if (open && animate && ValueAnimator.areAnimatorsEnabled() && itemView.isAttachedToWindow) {
+                content.alpha = 0.55f
+                content.translationY = -content.resources.displayMetrics.density * 6f
+                content.animate().alpha(1f).translationY(0f).setDuration(AirUiTokens.Layout.LyricsFadeMs)
+                    .setInterpolator(PathInterpolator(0.23f, 1f, 0.32f, 1f)).start()
             }
-            val animation = ValueAnimator.ofFloat(panel.progress, target).apply {
-                duration = if (open) 310L else 240L
-                interpolator = OvershootInterpolator(if (open) 0.62f else 0.28f)
-                addUpdateListener { panel.showProgress(it.animatedValue as Float, actions) }
-                addListener(object : AnimatorListenerAdapter() {
-                    override fun onAnimationEnd(animation: Animator) {
-                        if (animator === animation) {
-                            animator = null
-                            panel.showProgress(target, actions)
-                        }
-                    }
-                })
+        }
+
+        fun scrollActionsIntoView(recycler: RecyclerView) {
+            val panel = reveal?.takeIf { it.isVisible } ?: return
+            val bounds = Rect()
+            panel.getDrawingRect(bounds)
+            recycler.offsetDescendantRectToMyCoords(panel, bounds)
+            val overflow = bounds.bottom - (recycler.height - recycler.paddingBottom)
+            if (overflow > 0) {
+                if (ValueAnimator.areAnimatorsEnabled()) recycler.smoothScrollBy(0, overflow, null, 190)
+                else recycler.scrollBy(0, overflow)
             }
-            animator = animation
-            animation.start()
         }
 
         fun stopAnimation() {
@@ -580,14 +847,13 @@ private class LrcRowsAdapter(
             insertionAnimator?.cancel()
             insertionAnimator = null
             insertion.showProgress(1f)
-            animator?.removeAllListeners()
-            animator?.cancel()
-            animator = null
+            actions?.animate()?.cancel()
+            actions?.alpha = 1f
+            actions?.translationY = 0f
         }
     }
 }
 
-/** The inserted row reveals its measured height, pushing its neighbours during the same motion. */
 @SuppressLint("ViewConstructor")
 private class InsertReveal(context: Context, private val content: LinearLayout) : FrameLayout(context) {
     private var progress = 1f
@@ -659,43 +925,21 @@ private fun actionButton(
     setOnClickListener { onClick() }
 }
 
-/** The row stays put while this measured space moves every following row. */
-private class ActionReveal(context: Context) : FrameLayout(context) {
-    var progress = 0f
-        private set
-
-    init { clipChildren = false; clipToPadding = false }
-
-    fun showProgress(value: Float, content: View? = getChildAt(0)) {
-        progress = value
-        visibility = if (value <= 0f) GONE else VISIBLE
-        content?.apply {
-            // Rounded controls only become visible once the reveal can hold their full height.
-            alpha = ((value - 0.84f) / 0.16f).coerceIn(0f, 1f)
-            translationY = (1f - value.coerceIn(0f, 1f)) * resources.displayMetrics.density * 5f
-        }
-        requestLayout()
-    }
-
-    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-        super.onMeasure(widthMeasureSpec, MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED))
-        setMeasuredDimension(measuredWidth, (measuredHeight * progress.coerceAtLeast(0f)).roundToInt())
-    }
-}
-
 private class FloatingLineEditor(
     private val host: MainActivityUiHost,
     private val sheet: FrameLayout,
     private val overlay: FrameLayout,
-    private val document: EditableLrcDocument,
     private val rows: LrcRowsAdapter,
-    private val onChanged: (Boolean) -> Unit
+    private val viewportHeight: () -> Int,
+    private val onChanged: () -> Unit,
 ) {
+    private val document: EditableLrcDocument get() = rows.document
     private var card: HeightBoundScrollView? = null
     private var anchor: View? = null
     private var errorBubble: TextView? = null
     private var errorAnchor: View? = null
     private var closing = false
+    private val restingMinHeight = sheet.minimumHeight
 
     init {
         overlay.setBackgroundColor(ColorUtils.setAlphaComponent(host.colorBackground, 120))
@@ -705,6 +949,10 @@ private class FloatingLineEditor(
     fun open(row: EditableLrcDocument.Row?, anchor: View, insert: Boolean) {
         if (card != null || (!insert && row == null)) return
         this.anchor = anchor
+        if (document.isWordByWord) {
+            openWords(row, insert)
+            return
+        }
         val form = LinearLayout(host).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(host.dp(12), host.dp(12), host.dp(12), host.dp(12))
@@ -738,7 +986,7 @@ private class FloatingLineEditor(
                 document.update(document.rows.indexOf(row), tag, text)
                 rows.update(row)
             }
-            onChanged(insert)
+            onChanged()
             close()
         }.apply { makeCompact(host) }
         footer.addView(cancel)
@@ -790,6 +1038,234 @@ private class FloatingLineEditor(
         lyric.input.doAfterTextChanged { validateInputs() }
         validateInputs()
 
+        showForm(form)
+    }
+
+    private fun openWords(row: EditableLrcDocument.Row?, insert: Boolean) {
+        val start = if (insert) row?.wordLine?.endMs ?: 0L else row?.wordLine?.startMs ?: 0L
+        val baseline = if (insert) WordByWordLine(start, start + 400, "",
+            listOf(WordByWordSegment("", start, start + 400))) else row?.wordLine ?: return
+        val form = LinearLayout(host).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(host.dp(12), host.dp(12), host.dp(12), host.dp(12))
+        }
+        fun field(label: Int, text: String, singleLine: Boolean = true) =
+            ValidatedLineField(host, host.getString(label), singleLine).apply {
+                input.setText(text)
+                input.minHeight = host.dp(48)
+            }
+        val lineText = field(R.string.ui_lyrics_line_text, WordLyricsTextEditor.rawLine(baseline), singleLine = false).apply {
+            input.minLines = 2
+            input.maxLines = 3
+            input.gravity = Gravity.TOP or Gravity.START
+        }
+        fun label(text: CharSequence) = TextView(host).apply {
+            this.text = text
+            textSize = AirUiTokens.TextSize.Caption
+            setTextColor(host.colorTextMuted)
+            setPadding(0, 0, 0, host.dp(4))
+        }
+        fun labeled(input: ValidatedLineField) = LinearLayout(host).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(label(input.input.hint), LinearLayout.LayoutParams(-1, -2))
+            addView(input.view, LinearLayout.LayoutParams(-1, -2))
+        }
+        fun times(parent: LinearLayout, a: ValidatedLineField, b: ValidatedLineField) {
+            parent.addView(LinearLayout(host).apply {
+                addView(labeled(a), LinearLayout.LayoutParams(0, -2, 1f))
+                addView(labeled(b), LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = host.dp(8) })
+            }, LinearLayout.LayoutParams(-1, -2))
+        }
+        form.addView(labeled(lineText), LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = host.dp(10) })
+        val lineActions = LinearLayout(host).apply { gravity = Gravity.END }
+        form.addView(lineActions, LinearLayout.LayoutParams(-1, -2).apply { topMargin = host.dp(6) })
+        val tokenList = LinearLayout(host).apply { orientation = LinearLayout.VERTICAL }
+        form.addView(tokenList, LinearLayout.LayoutParams(-1, -2))
+        data class TokenFields(val text: ValidatedLineField, val start: ValidatedLineField,
+            val end: ValidatedLineField, val view: LinearLayout, val heading: TextView)
+        val tokens = mutableListOf<TokenFields>()
+        var validate: () -> Unit = {}
+        var syncingText = false
+        var appliedLine = baseline
+        var confirmedRaw = WordLyricsTextEditor.rawLine(baseline)
+        fun editedLine(): WordByWordLine? {
+            val segments = tokens.map {
+                WordByWordSegment(it.text.input.text.toString(),
+                    WordLyricsDocument.parseTime(it.start.input.text.toString()) ?: return null,
+                    WordLyricsDocument.parseTime(it.end.input.text.toString()) ?: return null)
+            }
+            return WordLyricsTextEditor.withSegments(appliedLine, segments)
+        }
+        fun syncWholeText() {
+            if (syncingText) return
+            val edited = editedLine() ?: return
+            confirmedRaw = WordLyricsTextEditor.rawLine(edited)
+            if (lineText.input.text.toString() != confirmedRaw) {
+                syncingText = true
+                lineText.input.setText(confirmedRaw)
+                syncingText = false
+            }
+        }
+        fun watch(input: ValidatedLineField) {
+            input.errorIcon.setOnClickListener {
+                input.errorMessage?.let { toggleErrorBubble(input.errorIcon, it) }
+            }
+            input.input.setOnClickListener { hideErrorBubble() }
+            input.input.doAfterTextChanged {
+                if (!syncingText) {
+                    syncWholeText()
+                    validate()
+                }
+            }
+        }
+        fun renumber() {
+            tokens.forEachIndexed { index, fields ->
+                val label = host.getString(R.string.ui_lyrics_word_text, index + 1)
+                fields.heading.text = label
+                fields.text.input.hint = label
+                fields.text.input.contentDescription = label
+                fields.start.input.contentDescription = "$label, ${host.getString(R.string.ui_lyrics_word_start)}"
+                fields.end.input.contentDescription = "$label, ${host.getString(R.string.ui_lyrics_word_end)}"
+            }
+        }
+        fun addToken(segment: WordByWordSegment) {
+            val text = field(R.string.ui_text, segment.text)
+            val a = field(R.string.ui_lyrics_word_start, WordLyricsDocument.time(segment.startMs))
+            val b = field(R.string.ui_lyrics_word_end, WordLyricsDocument.time(segment.endMs))
+            val container = LinearLayout(host).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(0, host.dp(14), 0, 0)
+            }
+            val heading = label(host.getString(R.string.ui_text))
+            container.addView(heading, LinearLayout.LayoutParams(-1, -2))
+            container.addView(text.view, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = host.dp(7) })
+            times(container, a, b)
+            val fields = TokenFields(text, a, b, container, heading)
+            container.addView(host.sheetButton(host.getString(R.string.ui_delete_word), AirTonalButtonTone.DEFAULT) {
+                hideErrorBubble(animate = false)
+                tokens.remove(fields)
+                tokenList.removeView(container)
+                renumber()
+                syncWholeText()
+                validate()
+            }.apply { minHeight = host.dp(48) }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = host.dp(4) })
+            tokens += fields
+            tokenList.addView(container, LinearLayout.LayoutParams(-1, -2))
+            watch(text)
+            watch(a)
+            watch(b)
+            renumber()
+        }
+        baseline.segments.forEach(::addToken)
+        val addWord = host.sheetButton(host.getString(R.string.ui_add_word), AirTonalButtonTone.DEFAULT) {
+            val a = tokens.lastOrNull()?.end?.input?.text?.toString()?.let(WordLyricsDocument::parseTime)
+                ?: appliedLine.startMs
+            val b = a + 400
+            addToken(WordByWordSegment("", a, b))
+            syncWholeText()
+            validate()
+            tokens.last().text.input.requestFocus()
+        }.apply { minHeight = host.dp(48) }
+        form.addView(addWord, LinearLayout.LayoutParams(-1, -2).apply { topMargin = host.dp(10) })
+        fun hasPendingLineChanges() = lineText.input.text.toString() != confirmedRaw
+        fun restoreLineFields() {
+            syncingText = true
+            lineText.input.setText(confirmedRaw)
+            syncingText = false
+        }
+        fun parsedRawLine(): WordByWordLine? {
+            val source = editedLine()?.takeIf { WordLyricsDocument(listOf(it)).invalidLines().isEmpty() } ?: appliedLine
+            return WordLyricsTextEditor.parseRawLine(source, lineText.input.text.toString())
+        }
+        val resetLine = host.sheetButton(host.getString(R.string.ui_lyrics_reset_line), AirTonalButtonTone.DEFAULT) {
+            restoreLineFields()
+            validate()
+        }.apply { minHeight = host.dp(48) }
+        val updateWords = host.sheetButton(host.getString(R.string.ui_lyrics_update_words), AirTonalButtonTone.SELECTED) {
+            val updated = parsedRawLine() ?: return@sheetButton
+            syncingText = true
+            hideErrorBubble(animate = false)
+            tokenList.removeAllViews()
+            tokens.clear()
+            appliedLine = updated
+            confirmedRaw = WordLyricsTextEditor.rawLine(updated)
+            updated.segments.forEach(::addToken)
+            syncingText = false
+            restoreLineFields()
+            validate()
+        }.apply { minHeight = host.dp(48) }
+        lineActions.addView(resetLine, LinearLayout.LayoutParams(0, -2, 1f))
+        lineActions.addView(updateWords, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = host.dp(8) })
+        lineText.errorIcon.setOnClickListener {
+            lineText.errorMessage?.let { toggleErrorBubble(lineText.errorIcon, it) }
+        }
+        lineText.input.setOnClickListener { hideErrorBubble() }
+        lineText.input.doAfterTextChanged { if (!syncingText) validate() }
+        val footer = LinearLayout(host).apply { gravity = Gravity.END }
+        footer.addView(host.sheetButton(host.getString(R.string.ui_cancel), AirTonalButtonTone.DEFAULT) { close() })
+        val confirm = host.sheetButton(host.getString(R.string.ui_confirm_line), AirTonalButtonTone.SELECTED) {
+            if (hasPendingLineChanges()) return@sheetButton
+            val line = editedLine() ?: return@sheetButton
+            if (WordLyricsDocument(listOf(line)).invalidLines().isNotEmpty()) return@sheetButton
+            if (insert) rows.insertAfter(row, "[${WordLyricsDocument.time(line.startMs)}]", line.text, line)
+            else if (row != null) {
+                if (line == baseline) { close(); return@sheetButton }
+                document.updateWord(row, line)
+                rows.update(row)
+            }
+            onChanged()
+            close()
+        }
+        footer.addView(confirm, LinearLayout.LayoutParams(-2, -2).apply { marginStart = host.dp(8) })
+        form.addView(footer, LinearLayout.LayoutParams(-1, -2).apply { topMargin = host.dp(9) })
+        validate = {
+            val formatError = host.getString(R.string.ui_lyrics_time_error)
+            val rangeError = host.getString(R.string.ui_lyrics_word_time_error)
+            val text = lineText.input.text.toString()
+            val textError = when {
+                text.isBlank() -> host.getString(R.string.ui_lyrics_line_empty)
+                '\n' in text || '\r' in text -> host.getString(R.string.ui_lyrics_one_line_error)
+                parsedRawLine() == null -> host.getString(R.string.ui_lyrics_raw_line_error)
+                else -> null
+            }
+            lineText.showError(textError)
+            val pending = hasPendingLineChanges()
+            val lineValid = textError == null
+            updateWords.isEnabled = pending && lineValid
+            resetLine.isEnabled = pending
+            updateWords.alpha = if (updateWords.isEnabled) 1f else 0.5f
+            resetLine.alpha = if (resetLine.isEnabled) 1f else 0.5f
+            fun enableWordEditing(view: View) {
+                view.isEnabled = !pending
+                if (view is ViewGroup) for (i in 0 until view.childCount) enableWordEditing(view.getChildAt(i))
+            }
+            enableWordEditing(tokenList)
+            tokenList.alpha = if (pending) 0.5f else 1f
+            addWord.isEnabled = !pending
+            addWord.alpha = if (pending) 0.5f else 1f
+            var previousStart = -1L
+            tokens.forEach { fields ->
+                val tokenStart = WordLyricsDocument.parseTime(fields.start.input.text.toString())
+                val tokenEnd = WordLyricsDocument.parseTime(fields.end.input.text.toString())
+                fields.text.showError(if (fields.text.input.text.isNullOrBlank())
+                    host.getString(R.string.ui_lyrics_word_empty) else null)
+                fields.start.showError(if (tokenStart == null) formatError else if (
+                    tokenStart < previousStart) rangeError else null)
+                fields.end.showError(if (tokenEnd == null) formatError else if (
+                    tokenStart != null && tokenEnd <= tokenStart) rangeError else null)
+                if (tokenStart != null) previousStart = tokenStart
+            }
+            hideErrorBubble(animate = false)
+            val edited = editedLine()
+            confirm.isEnabled = !pending && lineValid && edited != null &&
+                WordLyricsDocument(listOf(edited)).invalidLines().isEmpty()
+            confirm.alpha = if (confirm.isEnabled) 1f else 0.5f
+        }
+        validate()
+        showForm(form)
+    }
+
+    private fun showForm(form: LinearLayout) {
         val editorCard = HeightBoundScrollView(host).apply {
             isFillViewport = false
             clipToOutline = false
@@ -835,6 +1311,11 @@ private class FloatingLineEditor(
 
     fun reposition() {
         val editorCard = card ?: return
+        if (document.isWordByWord && !closing) {
+            val available = viewportHeight() - host.dp(24)
+            val height = available.coerceIn(host.dp(80), host.dp(640)).coerceAtLeast(restingMinHeight)
+            if (sheet.minimumHeight != height) sheet.minimumHeight = height
+        }
         if (sheet.width == 0 || sheet.height == 0) return
         val params = editorCard.layoutParams as FrameLayout.LayoutParams
         val width = (sheet.width - host.dp(32)).coerceAtLeast(1).coerceAtMost(host.dp(304))
@@ -842,7 +1323,7 @@ private class FloatingLineEditor(
             params.width = width
             editorCard.layoutParams = params
         }
-        editorCard.maxHeightPx = (sheet.height - host.dp(24)).coerceAtLeast(host.dp(80))
+        editorCard.maxHeightPx = (sheet.height - host.dp(24)).coerceAtLeast(host.dp(48))
         val source = anchor ?: return
         if (closing || !source.isAttachedToWindow) return
         val sheetPosition = IntArray(2)
@@ -914,10 +1395,11 @@ private class FloatingLineEditor(
         val below = iconPosition[1] - screen[1] + icon.height + host.dp(8)
         val top = (if (above >= margin) above else below)
             .coerceIn(margin, (sheet.height - bubble.height - margin).coerceAtLeast(margin))
-        (bubble.layoutParams as FrameLayout.LayoutParams).apply {
-            leftMargin = left
-            topMargin = top
-            bubble.layoutParams = this
+        val params = bubble.layoutParams as FrameLayout.LayoutParams
+        if ((params.leftMargin != left) || (params.topMargin != top)) {
+            params.leftMargin = left
+            params.topMargin = top
+            bubble.layoutParams = params
         }
     }
 
@@ -949,6 +1431,7 @@ private class FloatingLineEditor(
             overlay.alpha = 1f
             card = null
             anchor = null
+            sheet.minimumHeight = restingMinHeight
             closing = false
         }
         if (ValueAnimator.areAnimatorsEnabled() && editorCard.isAttachedToWindow) {
@@ -968,6 +1451,7 @@ private class FloatingLineEditor(
         overlay.removeAllViews()
         card = null
         anchor = null
+        sheet.minimumHeight = restingMinHeight
     }
 }
 

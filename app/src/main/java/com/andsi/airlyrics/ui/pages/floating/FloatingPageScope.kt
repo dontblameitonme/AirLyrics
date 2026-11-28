@@ -26,6 +26,7 @@ import com.andsi.airlyrics.i18n.localizedLyricsSwitchAnimationTitle
 import com.andsi.airlyrics.i18n.localizedOffsetDescription
 import com.andsi.airlyrics.i18n.localizedScriptPreferenceTitle
 import com.andsi.airlyrics.ui.components.pageContainer
+import com.andsi.airlyrics.ui.layout.ResponsivePage
 import com.andsi.airlyrics.ui.model.FloatingSettingTile
 import com.andsi.airlyrics.ui.model.MainUiHost
 import com.andsi.airlyrics.ui.pages.floating.sections.addAnimationSection
@@ -34,22 +35,14 @@ import com.andsi.airlyrics.ui.pages.floating.sections.addBehaviorSection
 import com.andsi.airlyrics.ui.pages.floating.sections.addLyricsDisplaySection
 import com.andsi.airlyrics.ui.refs.FloatingPageRefs
 import com.andsi.airlyrics.ui.state.FloatingPanelId
-import com.andsi.airlyrics.ui.state.restoreFields
-import com.andsi.airlyrics.ui.state.undoChangesTo
 
 internal class FloatingPageScope(
     internal val host: MainUiHost
 ) {
     private val rootFrame = FrameLayout(host)
-    private val root = LinearLayout(host).apply {
-        orientation = LinearLayout.VERTICAL
-        setPadding(
-            host.dp(FloatingPageTokens.PAGE_PADDING_HORIZONTAL_DP),
-            host.dp(FloatingPageTokens.PAGE_PADDING_TOP_DP),
-            host.dp(FloatingPageTokens.PAGE_PADDING_HORIZONTAL_DP),
-            host.dp(FloatingPageTokens.PAGE_PADDING_BOTTOM_DP)
-        )
-    }
+    private var backgroundPage: ResponsivePage? = null
+    private var backgroundInteractionState: Pair<Int, Int>? = null
+    private val root = pageContainer(host, animateChanges = false)
 
     internal var openingPanelId: FloatingPanelId? = null
     internal var restoringPanel = false
@@ -62,7 +55,8 @@ internal class FloatingPageScope(
     internal var focusOverlay: FrameLayout? = null
     internal var activeBubble: LinearLayout? = null
     internal var selectedTileView: View? = null
-    internal var activePanelResetStateUpdater: (() -> Unit)? = null
+    internal var activeStylePanel: FloatingStylePanelEdits? = null
+    internal var activePanelNavigation: FloatingPanelNavigation? = null
     internal var activeDisplayScopePanelRefresh: (() -> Unit)? = null
     internal val pageRefs = FloatingPageRefs()
     internal var previewExpanded = host.isFloatingPreviewExpanded()
@@ -85,9 +79,11 @@ internal class FloatingPageScope(
             isWordByWordLyricsEnabled = ::wordByWordLyricsEnabled,
             plainPreviewText = { previewLyricsText(style()) },
             wordByWordPreviewText = { wordByWordPreviewText(style()) },
-            onVisibilityChanged = ::syncPreviewAnimations
+            onVisibilityChanged = ::syncPreviewAnimations,
+            onExpansionFrame = { backgroundPage?.renderHeaderExpansion() }
         )
         previewHandle = createdPreviewHandle
+        val isPreviewVisible = createdPreviewHandle::isPreviewVisible
         previewClassicLoop = FloatingPreviewClassicLoop(
             view = createdPreviewHandle.lyricTextView,
             sampleLine = {
@@ -104,19 +100,21 @@ internal class FloatingPageScope(
                     Color.alpha(previewStyle.textColor)
                 )
             },
-            progressForLine = host::classicPreviewProgressForLine
+            progressForLine = host::classicPreviewProgressForLine,
+            onPositionChanged = { position -> host.updateFloatingPreviewPlayback(createdPreviewHandle.lyricTextView, position) },
+            isVisible = isPreviewVisible
         )
         previewSwitchLoop = FloatingPreviewSwitchLoop(
             view = createdPreviewHandle.lyricTextView,
             shouldAnimate = {
                 switchAnimationMode() != LyricsSwitchAnimationMode.NONE &&
-                    !hasAnimatedWordPreview()
+                    switchAnimationMode() != LyricsSwitchAnimationMode.SPICY &&
+                    !hasAnimatedPreview()
             },
-            play = ::playPreviewSwitchAnimation
+            play = ::playPreviewSwitchAnimation,
+            isVisible = isPreviewVisible
         )
         createdPreviewHandle.cardView.setTag(R.id.interaction_anchor, "floating.preview")
-        root.addView(createdPreviewHandle.cardView)
-
         val list = pageContainer(host).apply {
             setPadding(0, dp(FloatingPageTokens.LIST_PADDING_TOP_DP), 0, 0)
             addAppearanceSection(this)
@@ -127,7 +125,18 @@ internal class FloatingPageScope(
 
         list.setTag(R.id.interaction_anchor, "floating.settings")
         root.addView(list)
-        rootFrame.addView(com.andsi.airlyrics.ui.layout.ResponsivePage(host, root, setOf(0), "scroll.FLOATING.root"),
+        val page = ResponsivePage(
+            host,
+            root,
+            key = "scroll.FLOATING.root",
+            pinnedHeader = ResponsivePage.Header(
+                view = createdPreviewHandle.cardView,
+                isExpanded = createdPreviewHandle.isExpanded,
+                expansionFraction = createdPreviewHandle.expansionFraction
+            )
+        )
+        backgroundPage = page
+        rootFrame.addView(page,
             FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
 
         focusOverlay = FrameLayout(host).apply {
@@ -148,12 +157,24 @@ internal class FloatingPageScope(
         return@with rootFrame
     }
 
-    internal fun onOff(value: Boolean): String {
-        return host.getString(if (value) R.string.ui_on else R.string.ui_off)
+    internal fun setBackgroundBlockedByPanel(blocked: Boolean) {
+        val page = backgroundPage ?: return
+        if (blocked) {
+            if (backgroundInteractionState != null) return
+            backgroundInteractionState = page.descendantFocusability to page.importantForAccessibility
+            page.descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
+            page.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        } else {
+            backgroundInteractionState?.let { (focus, accessibility) ->
+                page.descendantFocusability = focus
+                page.importantForAccessibility = accessibility
+            }
+            backgroundInteractionState = null
+        }
     }
 
-    internal fun updateActivePanelResetState() {
-        activePanelResetStateUpdater?.invoke()
+    internal fun onOff(value: Boolean): String {
+        return host.getString(if (value) R.string.ui_on else R.string.ui_off)
     }
 
     internal fun localizedPresetTitle(key: String): String {
@@ -186,30 +207,6 @@ internal class FloatingPageScope(
 
     internal fun style() = host.floatingStyle()
 
-    internal fun stylePanelReset(
-        isAtDefault: (FloatingLyricsStyle, FloatingLyricsStyle) -> Boolean,
-        restoreDefaults: (FloatingLyricsStyle, FloatingLyricsStyle) -> FloatingLyricsStyle
-    ): FloatingPanelReset {
-        return FloatingPanelReset(
-            isAtDefault = {
-                val current = style()
-                isAtDefault(current, host.floatingStyleDefaults(current.presetName))
-            },
-            reset = {
-                val previous = style()
-                val defaults = host.floatingStyleDefaults(previous.presetName)
-                val next = restoreDefaults(previous, defaults)
-                host.applyFloatingStyle(next)
-                refreshFloatingPreview()
-                previous.undoChangesTo(next)
-            },
-            undo = { snapshot ->
-                host.applyFloatingStyle(style().restoreFields(snapshot))
-                refreshFloatingPreview()
-            }
-        )
-    }
-
     internal fun contentDisplayMode() = host.lyricsContentDisplayMode()
     internal fun scriptPreference() = host.lyricsScriptPreference()
 
@@ -235,12 +232,33 @@ internal class FloatingPageScope(
     }
 
     internal fun previewLyricsText(previewStyle: FloatingLyricsStyle): CharSequence {
-        return formattedPreviewLyrics(
+        val lines = visiblePreviewLyricLines()
+        val result = SpannableStringBuilder(formattedPreviewLyrics(
             mode = contentDisplayMode(),
-            lines = visiblePreviewLyricLines(),
+            lines = lines,
             textColor = previewStyle.textColor,
             scriptPreference = scriptPreference()
-        )
+        ))
+        if (switchAnimationMode() != LyricsSwitchAnimationMode.SPICY && !previewStyle.glow.enabled) return result
+        val currentIndex = lines.indexOfFirst { it.isCurrent }
+        var cursor = 0
+        for ((index, line) in lines.withIndex()) {
+            val rendered = com.andsi.airlyrics.core.text.LyricsDisplayPolicy.render(
+                contentDisplayMode(), line.original, line.translation, scriptPreference()
+            )
+            listOfNotNull(rendered.primary.takeIf { it.isNotBlank() }, rendered.secondary?.takeIf { it.isNotBlank() })
+                .forEachIndexed { partIndex, part ->
+                    val start = result.indexOf(part, cursor)
+                    if (start >= 0) {
+                        host.applyAnimatedFloatingPreviewLine(result, start, start + part.length,
+                            index - currentIndex, partIndex,
+                            AirColorUtils.multiplyAlpha(previewStyle.wordByWordHighlightColor, Color.alpha(previewStyle.textColor)),
+                            animated = switchAnimationMode() == LyricsSwitchAnimationMode.SPICY)
+                        cursor = start + part.length
+                    }
+                }
+        }
+        return result
     }
 
     internal fun wordByWordPreviewText(previewStyle: FloatingLyricsStyle): CharSequence {
@@ -256,12 +274,13 @@ internal class FloatingPageScope(
         )
         if (contentDisplayMode() != LyricsContentDisplayMode.TRANSLATION_ONLY) {
             val currentLineStart = result.toString().indexOf(currentLine.original)
-            if (currentLineStart >= 0 && host.wordByWordAnimationMode() == WordByWordAnimationMode.SPICY) {
+            if (currentLineStart >= 0 && (host.wordByWordAnimationMode() == WordByWordAnimationMode.SPICY || previewStyle.glow.enabled)) {
                 host.applyAnimatedFloatingPreviewHighlight(
                     result,
                     currentLine.original,
                     currentLineStart,
-                    AirColorUtils.multiplyAlpha(previewStyle.wordByWordHighlightColor, Color.alpha(previewStyle.textColor))
+                    AirColorUtils.multiplyAlpha(previewStyle.wordByWordHighlightColor, Color.alpha(previewStyle.textColor)),
+                    classic = host.wordByWordAnimationMode() == WordByWordAnimationMode.CLASSIC
                 )
             }
         }
@@ -350,14 +369,14 @@ internal class FloatingPageScope(
         updateFloatingTileSubtitle(host.getString(R.string.ui_lyrics_offset), host.uiActions.currentLyricsOffsetSummary())
         updateFloatingTileSubtitle(host.getString(R.string.ui_switch_animation), host.localizedLyricsSwitchAnimationTitle(switchAnimationMode()))
         updateFloatingTileSubtitle(host.getString(R.string.ui_word_by_word_lyrics), wordByWordLyricsSubtitle())
-        updateFloatingTileSubtitle(host.getString(R.string.ui_highlight_color), compactColorSummary(latestStyle.wordByWordHighlightColor))
+        updateFloatingTileSubtitle(host.getString(R.string.ui_highlight_effects), highlightEffectsSubtitle(latestStyle))
         updateFloatingTileSubtitle(host.getString(R.string.ui_display_control), host.floatingDisplaySummary())
         updateFloatingTileSubtitle(
             host.getString(R.string.ui_auto_hide),
             autoHideSummary()
         )
         updateFloatingTileSubtitle(host.getString(R.string.ui_display_scope), host.displayScopeSummary())
-        updateActivePanelResetState()
+        activeStylePanel?.updateActions(latestStyle)
     }
 
     private fun refreshDisplayScopeControls() {
@@ -382,7 +401,8 @@ internal class FloatingPageScope(
     }
 
     internal fun applyLyricsAnimationSettingsChanged() {
-        if (!hasAnimatedWordPreview()) playPreviewSwitchAnimation()
+        renderFloatingPreview(style())
+        if (switchAnimationMode() == LyricsSwitchAnimationMode.SPICY || !hasAnimatedPreview()) playPreviewSwitchAnimation()
         syncPreviewAnimations()
         refreshFloatingSettingTiles()
         host.notifyFloatingStyleChanged()
@@ -422,34 +442,19 @@ internal class FloatingPageScope(
         refreshFloatingSettingTiles()
     }
 
-    internal fun previewFloatingTextSize(textSizeSp: Float) {
-        val previewStyle = style().copy(textSizeSp = textSizeSp)
-        renderFloatingPreview(previewStyle)
-        updateFloatingTileSubtitle(host.getString(R.string.ui_font_size), "${textSizeSp.toInt()} sp")
+    internal fun highlightEffectsSubtitle(current: FloatingLyricsStyle = style()): String =
+        compactColorSummary(current.wordByWordHighlightColor)
+
+    internal fun previewFloatingGlow(glow: com.andsi.airlyrics.core.model.LyricsGlowStyle) {
+        val previewStyle = style().copy(glow = glow)
+        previewStyleForAnimation = previewStyle
+        previewHandle?.lyricTextView?.let { view ->
+            with(host) { view.applyFloatingPreviewStyle(previewStyle) }
+        }
+        previewHandle?.bodyView?.requestLayout()
     }
 
-    internal fun previewFloatingFontWeight(fontWeight: Int) {
-        val previewStyle = style().copy(fontWeight = fontWeight)
-        renderFloatingPreview(previewStyle)
-        updateFloatingTileSubtitle(host.getString(R.string.ui_font_weight), fontWeightSubtitle(fontWeight))
-    }
-
-    internal fun previewFloatingFontOpacity(opacityPercent: Int) {
-        val currentStyle = style()
-        val previewStyle = currentStyle.copy(
-            textColor = AirColorUtils.withAlpha(
-                currentStyle.textColor,
-                opacityPercentToAlpha(opacityPercent)
-            )
-        )
-        renderFloatingPreview(previewStyle)
-        updateFloatingTileSubtitle(
-            host.getString(R.string.ui_font_opacity),
-            fontOpacitySubtitle(previewStyle.textColor)
-        )
-    }
-
-    private fun renderFloatingPreview(latestStyle: FloatingLyricsStyle) {
+    internal fun renderFloatingPreview(latestStyle: FloatingLyricsStyle) {
         previewStyleForAnimation = latestStyle
         previewHandle?.updateText?.invoke(if (wordByWordLyricsEnabled()) {
                 wordByWordPreviewText(latestStyle)
@@ -465,13 +470,16 @@ internal class FloatingPageScope(
         syncPreviewAnimations()
     }
 
-    private fun hasAnimatedWordPreview(): Boolean {
+    private fun hasAnimatedPreview(): Boolean {
         if (previewClassicLoop?.hasTarget == true) return true
         val view = previewHandle?.lyricTextView ?: return false
         return host.hasAnimatedFloatingPreviewHighlight(view)
     }
 
     private fun syncPreviewAnimations() {
+        previewHandle?.let { preview ->
+            host.syncFloatingPreviewVisibility(preview.lyricTextView, preview.isPreviewVisible())
+        }
         previewClassicLoop?.sync()
         previewSwitchLoop?.sync()
     }

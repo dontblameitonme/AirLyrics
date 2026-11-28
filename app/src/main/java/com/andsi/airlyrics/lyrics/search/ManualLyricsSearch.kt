@@ -2,22 +2,23 @@ package com.andsi.airlyrics.lyrics.search
 
 import android.content.Context
 import com.andsi.airlyrics.BuildConfig
-import com.andsi.airlyrics.core.model.LyricsSearchMode
 import com.andsi.airlyrics.core.model.PlainLyricsSearchSource
 import com.andsi.airlyrics.core.model.SongIdentity
 import com.andsi.airlyrics.lyrics.*
 import com.andsi.airlyrics.lyrics.providers.*
-import com.andsi.airlyrics.lyrics.storage.*
+import com.andsi.airlyrics.lyrics.storage.SpicyLyricsCache
 import org.json.JSONObject
 import org.json.JSONException
 
 internal data class LyricsCandidate(val source: PlainLyricsSearchSource, val id: String,
     val song: SongIdentity, val score: Double, val storefront: String? = null,
-    val spotifyIdMatch: Boolean = false)
+    val spotifyIdMatch: Boolean = false, val wordVersion: ManualWordVersion? = null,
+    val recording: ManualWordRecording? = null, val wordOption: ManualWordOption? = null) {
+    val providerKey: String get() = wordVersion?.source?.key ?: recording?.source?.key ?: wordOption?.recording?.source?.key ?: source.key
+}
 
 internal data class SpotifyIdLyricsResult(val candidate: LyricsCandidate, val lyrics: LyricsProviderResult)
 
-/** Network reads stay separate from the explicit, transactional user selection. */
 internal class ManualLyricsSearch(
     private val context: Context,
     private val nativeCall: (String, LyricsLookupCancellationToken) -> String = { request, token ->
@@ -30,6 +31,8 @@ internal class ManualLyricsSearch(
         }
     }
 ) {
+    private val committer = LyricsResultCommitter(context)
+
     fun search(source: PlainLyricsSearchSource, query: SongIdentity, token: LyricsLookupCancellationToken): List<LyricsCandidate> {
         val json = request(source, "search", "", query, token)
         val array = json.getJSONArray("candidates")
@@ -48,8 +51,15 @@ internal class ManualLyricsSearch(
         val candidate = LyricsCandidate(PlainLyricsSearchSource.SPICY, parsedId,
             mediaSong ?: SongIdentity("", "", "", 0L), 0.0, spotifyIdMatch = true)
         val result = fetch(candidate, target, token) as? ManualLyricsFetchResult.Available ?: return null
-        return result.lyrics.takeIf { it.manualUnavailableReason() == null }
-            ?.let { SpotifyIdLyricsResult(candidate, it) }
+        return result.lyrics.takeIf { it.manualUnavailableReason() == null }?.let { lyrics ->
+            val song = SongIdentity(
+                lyrics.matchedTitle.ifBlank { candidate.song.title },
+                lyrics.matchedArtist.ifBlank { candidate.song.artist },
+                lyrics.matchedAlbum.ifBlank { candidate.song.album },
+                lyrics.matchedDurationMs.takeIf { it > 0 } ?: candidate.song.durationMs
+            )
+            SpotifyIdLyricsResult(candidate.copy(song = song), lyrics)
+        }
     }
 
     fun resolveInternationalTitle(query: SongIdentity, token: LyricsLookupCancellationToken): SongIdentity? {
@@ -73,14 +83,16 @@ internal class ManualLyricsSearch(
                 val body = response.getJSONObject("response").getJSONObject("Body")
                 require(body.getString("id") == candidate.id) { "Candidate identity mismatch" }
                 val type = body.getString("Type")
-                if (type !in setOf("Syllable", "Line")) {
+                if (type !in setOf("Syllable", "Line", "Static")) {
                     return ManualLyricsFetchResult.Unavailable(LyricsUnavailableReason.UNSUPPORTED_FORMAT)
                 }
-                val content = body.getJSONArray("Content")
-                if (content.length() == 0) return emptyLyrics(candidate)
-                for (index in 0 until content.length()) content.getJSONObject(index).getString("Type")
-                if ((0 until content.length()).all { content.getJSONObject(it).getString("Type") == "Instrumental" })
-                    return emptyLyrics(candidate)
+                if (type != "Static") {
+                    val content = body.getJSONArray("Content")
+                    if (content.length() == 0) return emptyLyrics(candidate)
+                    for (index in 0 until content.length()) content.getJSONObject(index).getString("Type")
+                    if ((0 until content.length()).all { content.getJSONObject(it).getString("Type") == "Instrumental" })
+                        return emptyLyrics(candidate)
+                }
                 val fetchedAt = System.currentTimeMillis()
                 val key = SpicyLyricsCache.key(target.title, target.artist, target.durationMs)
                 val lyrics = SpicyLyricsParser.parse(raw, key, fetchedAt)?.copy(
@@ -107,7 +119,8 @@ internal class ManualLyricsSearch(
                 splitLrclibEmbeddedTranslations(lrc) else null
             val lyrics = LyricsProviderResult(candidate.source.key, candidate.source.key,
                 tracks?.originalLrc ?: lrc, tracks?.translatedLrc ?: parsed.translatedLrc,
-                matchedTitle = t.title, matchedArtist = t.artist, matchedAlbum = t.album, matchedDurationMs = t.durationMs)
+                matchedTitle = t.title, matchedArtist = t.artist, matchedAlbum = t.album, matchedDurationMs = t.durationMs,
+                untimedLyrics = parsed.untimedText?.let(::UntimedLyrics))
             val reason = lyrics.manualUnavailableReason()
             return if (reason == null) ManualLyricsFetchResult.Available(lyrics)
             else ManualLyricsFetchResult.Unavailable(reason)
@@ -118,43 +131,50 @@ internal class ManualLyricsSearch(
         }
     }
 
+    fun searchWordRecordings(source:ManualWordSource,query:SongIdentity,page:Int,keyword:String,
+        token:LyricsLookupCancellationToken):ManualWordPage =
+        parseWordPage(request(PlainLyricsSearchSource.NETEASE,"word_catalog","",query,token,
+            provider=source.key,extra=JSONObject().put("page",page).put("keyword",keyword)),source)
+
+    fun loadWordRecording(recording:ManualWordRecording,token:LyricsLookupCancellationToken):ManualWordDetails =
+        parseWordDetails(request(PlainLyricsSearchSource.NETEASE,"word_options",recording.id,recording.song,
+            token,provider=recording.source.key),recording)
+
+    fun loadWordOption(option:ManualWordOption,token:LyricsLookupCancellationToken):ManualWordDetails {
+        val lyric=JSONObject().put("id",option.id).put("access_key",option.accessKey)
+            .put("requires_confirmation",option.requiresConfirmation)
+            .put("track",JSONObject().put("id",option.recording.id).put("title",option.song.title)
+                .put("artist",option.song.artist).put("album",option.song.album).put("duration_ms",option.song.durationMs))
+        return parseWordDetails(request(PlainLyricsSearchSource.NETEASE,"word_download",option.recording.id,
+            option.recording.song,token,provider=option.recording.source.key,extra=JSONObject().put("lyric",lyric)),option.recording)
+    }
+
     private fun emptyLyrics(candidate: LyricsCandidate) = ManualLyricsFetchResult.Available(
         LyricsProviderResult(candidate.source.key, candidate.source.key, "",
             matchedTitle = candidate.song.title, matchedArtist = candidate.song.artist,
             matchedAlbum = candidate.song.album, matchedDurationMs = candidate.song.durationMs)
     )
 
-    fun apply(target: SongIdentity, result: LyricsProviderResult, token: LyricsLookupCancellationToken,
-        approvedRevision: String?): Boolean {
+    fun apply(
+        target: SongIdentity,
+        result: LyricsProviderResult,
+        token: LyricsLookupCancellationToken,
+        approvedRevision: String?
+    ): Boolean {
         require(result.manualUnavailableReason() == null) { "Invalid lyrics cannot be applied" }
         require(result.access?.isExpired() != true) { "Preview expired" }
-        val lease = LyricsSearchCoordinator.begin(target,token,LyricsSearchOrigin.Manual,LyricsSearchMode.Original)
-        return lease.use {
-            lease.commit {
-                LyricsStorage.withStorageLock {
-                    val revision = protectedRevision(target)
-                    if (revision != null && revision != approvedRevision) return@withStorageLock false
-                    ManualLyricsSelectionStore.commit(context,target,LyricsSearchMode.Original,result,manual = true,savePlain = true)
-                    true
-                }
-            }.also { saved -> if (saved) BroadcastLyricsChangedPublisher(context).publish(target) }
-        }
+        return committer.applySelection(target, result, token, approvedRevision)
     }
 
-    fun protectedRevision(target: SongIdentity): String? {
-        val info = LyricsStorage.withStorageLock {
-            PlainLyricsStorageOps.getLocalPlainLyricsInfo(context,target.title,target.artist,target.durationMs)
-        } ?: return null
-        return if (info.plainSource in setOf(LyricsStorage.SOURCE_MANUAL_IMPORT,LyricsStorage.SOURCE_MANUAL_EDIT,LyricsStorage.SOURCE_LEGACY,LyricsStorage.SOURCE_WORD_BY_WORD_FALLBACK))
-            "${info.indexKey}:${info.updatedAt}:${info.plainSource}" else null
-    }
+    fun protectedRevision(target: SongIdentity): String? = committer.protectedRevision(target)
 
     private fun request(source: PlainLyricsSearchSource, operation: String, id: String, song: SongIdentity,
-        token: LyricsLookupCancellationToken, storefront: String? = null): JSONObject {
-        val request = JSONObject().put("provider",source.key).put("operation",operation)
+        token: LyricsLookupCancellationToken, storefront: String? = null, provider: String = source.key, extra: JSONObject? = null): JSONObject {
+        val request = JSONObject().put("provider",provider).put("operation",operation)
             .put("language",context.resources.configuration.locales[0]?.language.orEmpty())
             .put("track",JSONObject().put("id",id).put("title",song.title).put("artist",song.artist)
                 .put("album",song.album).put("duration_ms",song.durationMs))
+        extra?.keys()?.forEach { request.put(it,extra.get(it)) }
         storefront?.let { request.put("storefront", it) }
         token.throwIfCancellationRequested()
         val raw = nativeCall(request.toString(), token)
@@ -163,7 +183,7 @@ internal class ManualLyricsSearch(
             if (!it.optBoolean("ok") && operation == "fetch" && it.optString("error_type") == "NotFound") {
                 it.put("ok", true).put("content_state", "empty").put("reason", "unknown")
             }
-            if (!it.optBoolean("ok")) throw LyricsLookupException(source.key,source.key,
+            if (!it.optBoolean("ok")) throw LyricsLookupException(provider,provider,
                 LyricsLookupErrorType.fromNativeName(it.optString("error_type")),"Lyrics request failed")
         }
     }

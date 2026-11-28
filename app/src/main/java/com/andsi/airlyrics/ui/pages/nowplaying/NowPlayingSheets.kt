@@ -512,7 +512,7 @@ internal fun showLyricsOffsetSheet(host: MainUiHost, ui: Context, onChanged: () 
     sheet.content.addView(
         actionRow(
             host,
-            ui.pillButton(host, scheme, host.getString(R.string.ui_reset)).apply {
+            ui.pillButton(host, scheme, host.getString(R.string.ui_reset_to_default)).apply {
                 setOnClickListener {
                     host.uiActions.resetLyricsOffsetForCurrentMedia()
                     refresh()

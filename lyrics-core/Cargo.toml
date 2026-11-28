@@ -1,6 +1,6 @@
 [package]
 name = "airlyrics_lyrics"
-version = "1.2.8"
+version = "1.2.11"
 edition = "2021"
 rust-version = "1.88.0"
 
@@ -14,6 +14,12 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "net"] }
 regex = "1"
+base64 = "0.22"
+flate2 = "1"
+quick-xml = "0.42"
+aes = "0.8.4"
+ecb = { version = "0.1.2", features = ["std"] }
+md5 = "0.7.0"
 hmac = "0.12"
 sha1 = "0.10"
 musixmatch-inofficial = { version = "0.4.0", default-features = false, features = ["rustls-tls-native-roots"] }
