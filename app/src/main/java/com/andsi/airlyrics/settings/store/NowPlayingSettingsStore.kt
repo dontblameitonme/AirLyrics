@@ -8,6 +8,7 @@ import com.andsi.airlyrics.core.prefs.prefs
 import org.json.JSONArray
 import org.json.JSONObject
 import java.security.KeyStore
+import java.util.UUID
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -37,6 +38,15 @@ data class WebSearchSettings(
     val customHeaderValue: String
 )
 
+data class NeteaseAccountSettings(
+    val musicU: String,
+    val cookies: String,
+    val deviceId: String,
+    val accessToken: String = "",
+    val refreshToken: String = "",
+    val expireTimeMs: Long = 0L
+)
+
 /**
  * Preferences for the in-app lyrics page: translation visibility, the AI endpoint, prompts and
  * web search. API keys are encrypted with an Android Keystore AES-GCM key and app data is
@@ -63,6 +73,12 @@ object NowPlayingSettingsStore {
     private const val KEY_CUSTOM_URL = "customSearchUrl"
     private const val KEY_CUSTOM_HEADER_NAME = "customSearchHeaderName"
     private const val KEY_CUSTOM_HEADER_VALUE = "customSearchHeaderValueEncrypted"
+    private const val KEY_NETEASE_MUSIC_U = "neteaseMusicUEncrypted"
+    private const val KEY_NETEASE_COOKIES = "neteaseCookiesEncrypted"
+    private const val KEY_NETEASE_DEVICE_ID = "neteaseDeviceId"
+    private const val KEY_NETEASE_ACCESS_TOKEN = "neteaseAccessTokenEncrypted"
+    private const val KEY_NETEASE_REFRESH_TOKEN = "neteaseRefreshTokenEncrypted"
+    private const val KEY_NETEASE_EXPIRE_TIME = "neteaseExpireTimeMs"
     const val DEFAULT_SEARCH_ENGINE = "bing"
     val DEFAULT_ENABLED_ENGINES = setOf("bing", "google")
     const val DEFAULT_SEARCH_COUNT = 5
@@ -168,6 +184,63 @@ object NowPlayingSettingsStore {
         }
     }
 
+    fun getNeteaseAccount(context: Context): NeteaseAccountSettings? {
+        val preferences = store(context)
+        val musicU = decodeSecret(preferences.getString(KEY_NETEASE_MUSIC_U))?.takeIf { it.isNotBlank() } ?: return null
+        val deviceId = preferences.getString(KEY_NETEASE_DEVICE_ID)?.takeIf { it.isNotBlank() }
+            ?: UUID.randomUUID().toString().also { preferences.setString(KEY_NETEASE_DEVICE_ID, it) }
+        return NeteaseAccountSettings(
+            musicU = musicU,
+            cookies = decodeSecret(preferences.getString(KEY_NETEASE_COOKIES)).orEmpty(),
+            deviceId = deviceId,
+            accessToken = decodeSecret(preferences.getString(KEY_NETEASE_ACCESS_TOKEN)).orEmpty(),
+            refreshToken = decodeSecret(preferences.getString(KEY_NETEASE_REFRESH_TOKEN)).orEmpty(),
+            expireTimeMs = preferences.getLong(KEY_NETEASE_EXPIRE_TIME, 0L)
+        )
+    }
+
+    fun setNeteaseAccount(context: Context, settings: NeteaseAccountSettings) {
+        val musicU = settings.musicU.trim()
+        if (musicU.isEmpty()) {
+            clearNeteaseAccount(context)
+            return
+        }
+        val deviceId = settings.deviceId.trim().ifBlank { UUID.randomUUID().toString() }
+        store(context).edit(commit = true) {
+            putString(KEY_NETEASE_MUSIC_U, encodeSecret(musicU))
+            val cookies = settings.cookies.trim()
+            if (cookies.isEmpty()) remove(KEY_NETEASE_COOKIES) else putString(KEY_NETEASE_COOKIES, encodeSecret(cookies))
+            putString(KEY_NETEASE_DEVICE_ID, deviceId)
+            val access = settings.accessToken.trim()
+            if (access.isEmpty()) remove(KEY_NETEASE_ACCESS_TOKEN) else putString(KEY_NETEASE_ACCESS_TOKEN, encodeSecret(access))
+            val refresh = settings.refreshToken.trim()
+            if (refresh.isEmpty()) remove(KEY_NETEASE_REFRESH_TOKEN) else putString(KEY_NETEASE_REFRESH_TOKEN, encodeSecret(refresh))
+            putLong(KEY_NETEASE_EXPIRE_TIME, settings.expireTimeMs)
+        }
+    }
+
+    fun clearNeteaseAccount(context: Context) {
+        store(context).edit(commit = true) {
+            remove(KEY_NETEASE_MUSIC_U)
+            remove(KEY_NETEASE_COOKIES)
+            remove(KEY_NETEASE_ACCESS_TOKEN)
+            remove(KEY_NETEASE_REFRESH_TOKEN)
+            remove(KEY_NETEASE_EXPIRE_TIME)
+        }
+    }
+
+    private fun encodeSecret(plain: String): String =
+        encrypt(plain)?.let { "enc:$it" } ?: "plain:$plain"
+
+    private fun decodeSecret(stored: String?): String? {
+        if (stored.isNullOrBlank()) return null
+        return when {
+            stored.startsWith("enc:") -> decrypt(stored.removePrefix("enc:"))
+            stored.startsWith("plain:") -> stored.removePrefix("plain:")
+            else -> decrypt(stored)
+        }
+    }
+
     private fun secretKey(): SecretKey {
         val keyStore = KeyStore.getInstance(KEYSTORE).apply { load(null) }
         (keyStore.getKey(KEY_ALIAS, null) as? SecretKey)?.let { return it }
@@ -183,8 +256,9 @@ object NowPlayingSettingsStore {
     }
 
     private fun encrypt(plain: String): String? = runCatching {
+        val key = secretKey()
         val cipher = Cipher.getInstance(TRANSFORMATION)
-        cipher.init(Cipher.ENCRYPT_MODE, secretKey())
+        cipher.init(Cipher.ENCRYPT_MODE, key)
         val iv = Base64.encodeToString(cipher.iv, Base64.NO_WRAP)
         val data = Base64.encodeToString(cipher.doFinal(plain.toByteArray(Charsets.UTF_8)), Base64.NO_WRAP)
         "$iv:$data"
@@ -193,8 +267,9 @@ object NowPlayingSettingsStore {
     /** Returns null when the keystore entry was lost (e.g. after a device restore). */
     private fun decrypt(stored: String): String? = runCatching {
         val (iv, data) = stored.split(':', limit = 2).takeIf { it.size == 2 } ?: return null
+        val key = secretKey()
         val cipher = Cipher.getInstance(TRANSFORMATION)
-        cipher.init(Cipher.DECRYPT_MODE, secretKey(), GCMParameterSpec(GCM_TAG_BITS, Base64.decode(iv, Base64.NO_WRAP)))
+        cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, Base64.decode(iv, Base64.NO_WRAP)))
         String(cipher.doFinal(Base64.decode(data, Base64.NO_WRAP)), Charsets.UTF_8)
     }.getOrNull()
 }

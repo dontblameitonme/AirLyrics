@@ -3,8 +3,23 @@ package com.andsi.airlyrics.songinfo
 import java.net.URLEncoder
 import java.text.Normalizer
 import java.util.Locale
+import java.util.UUID
 import kotlin.math.abs
 import org.json.JSONObject
+
+internal data class NeteaseSessionSnapshot(
+    val musicU: String,
+    val cookies: String,
+    val deviceId: String,
+    val accessToken: String = "",
+    val refreshToken: String = "",
+    val expireTimeMs: Long = 0L
+)
+
+internal interface NeteaseAuthStore {
+    fun load(): NeteaseSessionSnapshot?
+    fun save(snapshot: NeteaseSessionSnapshot)
+}
 
 internal data class NeteaseSong(
     val id: Long,
@@ -34,37 +49,146 @@ internal data class NeteaseComment(
 internal data class NeteaseCommentPage(
     val comments: List<NeteaseComment>,
     val total: Long,
-    val hasMore: Boolean
+    val hasMore: Boolean,
+    val supportsLatestSort: Boolean = true,
+    val viaOpenApi: Boolean = false
 )
 
 /**
  * Finds the NetEase Cloud Music track that matches the playing song and reads its public
- * comments. Uses the unauthenticated web endpoints; all calls are blocking.
+ * comments. Uses OpenAPI when an accessToken can be obtained from the user's `MUSIC_U` cookie,
+ * falling back cleanly to the web endpoints (attaching the login Cookie when signed in).
  */
 internal object NeteaseCommentsClient {
     private const val BASE = "https://music.163.com"
-    private val headers = mapOf(
+    private val baseHeaders = mapOf(
         "User-Agent" to "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Mobile Safari/537.36",
         "Referer" to "$BASE/",
         "Accept" to "application/json"
     )
+    @Volatile
+    private var authStore: NeteaseAuthStore? = null
+    private val tokenLock = Any()
+
+    fun configureAuthStore(store: NeteaseAuthStore?) {
+        authStore = store
+    }
+
+    fun authenticateWithCookies(rawCookies: String, store: NeteaseAuthStore? = authStore): NeteaseSessionSnapshot {
+        val musicU = NeteaseCookieParser.extractMusicU(rawCookies)
+            ?: throw IllegalArgumentException("Missing MUSIC_U cookie")
+        val normalizedCookies = NeteaseCookieParser.mergeWithMusicU(rawCookies, musicU)
+        val deviceId = store?.load()?.deviceId?.takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString()
+        val token = runCatching {
+            NeteaseOpenApiClient.exchangeAccessToken(musicU, normalizedCookies)
+        }.getOrNull()
+        val snapshot = NeteaseSessionSnapshot(
+            musicU = musicU,
+            cookies = normalizedCookies,
+            deviceId = deviceId,
+            accessToken = token?.accessToken.orEmpty(),
+            refreshToken = token?.refreshToken.orEmpty(),
+            expireTimeMs = token?.expireTimeMs ?: 0L
+        )
+        store?.save(snapshot)
+        return snapshot
+    }
 
     fun findSong(title: String, artist: String, durationMs: Long): NeteaseSong? {
         val keyword = listOf(title, artist).filter { it.isNotBlank() }.joinToString(" ")
         if (keyword.isBlank()) return null
-        val url = "$BASE/api/cloudsearch/pc?s=${URLEncoder.encode(keyword, "UTF-8")}&type=1&limit=10&offset=0"
-        val songs = parseSearch(SongInfoHttp.getText(url, headers))
+        val songs = executeWithOpenApiFallback(
+            openApiCall = { accessToken, deviceId ->
+                NeteaseOpenApiClient.searchSongs(keyword, accessToken, deviceId, limit = 10, offset = 0)
+            },
+            webCall = { cookieHeader ->
+                val url = "$BASE/api/cloudsearch/pc?s=${URLEncoder.encode(keyword, "UTF-8")}&type=1&limit=10&offset=0"
+                parseSearch(SongInfoHttp.getText(url, webHeaders(cookieHeader)))
+            }
+        )
         return NeteaseSongMatcher.best(songs, title, artist, durationMs)
     }
 
-    fun loadComments(songId: Long, sort: NeteaseCommentSort, offset: Int, limit: Int = 20): NeteaseCommentPage {
-        val path = when (sort) {
-            NeteaseCommentSort.HOT -> "hotcomments"
-            NeteaseCommentSort.LATEST -> "comments"
+    fun loadComments(songId: Long, sort: NeteaseCommentSort, offset: Int, limit: Int = 20): NeteaseCommentPage =
+        executeWithOpenApiFallback(
+            openApiCall = { accessToken, deviceId ->
+                NeteaseOpenApiClient.loadComments(songId, accessToken, deviceId, offset = offset, limit = limit)
+            },
+            webCall = { cookieHeader ->
+                val path = when (sort) {
+                    NeteaseCommentSort.HOT -> "hotcomments"
+                    NeteaseCommentSort.LATEST -> "comments"
+                }
+                val url = "$BASE/api/v1/resource/$path/R_SO_4_$songId?limit=$limit&offset=$offset"
+                parseComments(SongInfoHttp.getText(url, webHeaders(cookieHeader)), sort)
+            }
+        )
+
+    private fun webHeaders(cookieHeader: String?): Map<String, String> =
+        if (cookieHeader.isNullOrBlank()) baseHeaders else baseHeaders + ("Cookie" to cookieHeader)
+
+    private fun <T> executeWithOpenApiFallback(
+        openApiCall: (accessToken: String, deviceId: String) -> T,
+        webCall: (cookieHeader: String?) -> T
+    ): T {
+        val session = authStore?.load() ?: return webCall(null)
+        val cookieHeader = NeteaseCookieParser.mergeWithMusicU(session.cookies, session.musicU)
+        val ready = ensureOpenApiSession(session, forceRefresh = false)
+            ?: return webCall(cookieHeader)
+        return try {
+            openApiCall(ready.accessToken, ready.deviceId)
+        } catch (error: NeteaseOpenApiException) {
+            if (isTokenRejected(error)) {
+                val refreshed = ensureOpenApiSession(ready, forceRefresh = true)
+                if (refreshed != null) {
+                    return runCatching { openApiCall(refreshed.accessToken, refreshed.deviceId) }
+                        .getOrElse { webCall(cookieHeader) }
+                }
+            }
+            webCall(cookieHeader)
+        } catch (_: Exception) {
+            webCall(cookieHeader)
         }
-        val url = "$BASE/api/v1/resource/$path/R_SO_4_$songId?limit=$limit&offset=$offset"
-        return parseComments(SongInfoHttp.getText(url, headers), sort)
     }
+
+    private fun ensureOpenApiSession(
+        session: NeteaseSessionSnapshot,
+        forceRefresh: Boolean
+    ): NeteaseSessionSnapshot? {
+        if (!forceRefresh && hasValidToken(session)) return session
+        synchronized(tokenLock) {
+            val latest = authStore?.load() ?: session
+            if (!forceRefresh && hasValidToken(latest)) return latest
+            val candidates = listOfNotNull(
+                latest.refreshToken.takeIf { it.isNotBlank() },
+                latest.musicU.takeIf { it.isNotBlank() && it != latest.refreshToken }
+            )
+            for (credential in candidates) {
+                val exchanged = runCatching {
+                    NeteaseOpenApiClient.exchangeAccessToken(credential, latest.cookies)
+                }.getOrNull() ?: continue
+                val updated = latest.copy(
+                    accessToken = exchanged.accessToken,
+                    refreshToken = exchanged.refreshToken.ifBlank { latest.refreshToken },
+                    expireTimeMs = exchanged.expireTimeMs
+                )
+                authStore?.save(updated)
+                return updated
+            }
+            return null
+        }
+    }
+
+    private fun hasValidToken(session: NeteaseSessionSnapshot): Boolean {
+        if (session.accessToken.isBlank()) return false
+        return session.expireTimeMs <= 0L || System.currentTimeMillis() + TOKEN_REFRESH_LEAD_MS < session.expireTimeMs
+    }
+
+    private fun isTokenRejected(error: NeteaseOpenApiException): Boolean =
+        error.code in setOf(401, 1408, 2509) ||
+            error.message.contains("token", ignoreCase = true)
+
+    private const val TOKEN_REFRESH_LEAD_MS = 60_000L
 
     internal fun parseSearch(body: String): List<NeteaseSong> {
         val root = JSONObject(body)

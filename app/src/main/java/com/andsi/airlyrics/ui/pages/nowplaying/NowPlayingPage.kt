@@ -307,7 +307,13 @@ private class NowPlayingPageView(
                 ),
                 listOf(
                     NowPlayingMenuItem(host.getString(R.string.ui_theme_colors)) { showThemeSheet(host, ui) },
-                    NowPlayingMenuItem(host.getString(R.string.ui_ai_search_settings)) { showAiSettingsSheet(host, ui) }
+                    NowPlayingMenuItem(host.getString(R.string.ui_ai_search_settings)) { showAiSettingsSheet(host, ui) },
+                    NowPlayingMenuItem(host.getString(R.string.ui_netease_account)) {
+                        showNeteaseLoginSheet(host, ui) {
+                            commentCountKey = null
+                            track?.let(::prefetchCommentCount)
+                        }
+                    }
                 ),
                 listOf(
                     NowPlayingMenuItem(host.getString(R.string.ui_media_sources)) { host.uiActions.selectPage(Page.MEDIA) },
@@ -355,7 +361,14 @@ private class NowPlayingPageView(
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
         setPadding(host.dp(12), host.dp(10), host.dp(12), host.dp(24))
-        commentsButton.setOnClickListener { track?.let { showCommentsSheet(host, ui, it) } }
+        commentsButton.setOnClickListener {
+            track?.let {
+                showCommentsSheet(host, ui, it) {
+                    commentCountKey = null
+                    track?.let(::prefetchCommentCount)
+                }
+            }
+        }
         previous.setOnClickListener { session?.skipToPrevious() }
         playPause.setOnClickListener { session?.togglePlayPause() }
         next.setOnClickListener { session?.skipToNext() }

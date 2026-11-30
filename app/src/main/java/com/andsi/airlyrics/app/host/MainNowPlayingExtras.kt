@@ -9,15 +9,18 @@ import com.andsi.airlyrics.R
 import com.andsi.airlyrics.design.theme.TonalScheme
 import com.andsi.airlyrics.settings.store.AiIntroSettings
 import com.andsi.airlyrics.settings.store.AiPromptSetting
+import com.andsi.airlyrics.settings.store.NeteaseAccountSettings
 import com.andsi.airlyrics.settings.store.NowPlayingSettingsStore
 import com.andsi.airlyrics.settings.store.WebSearchSettings
 import com.andsi.airlyrics.songinfo.AiChatMessage
 import com.andsi.airlyrics.songinfo.AiSongIntroClient
 import com.andsi.airlyrics.songinfo.AiSongIntroConfig
 import com.andsi.airlyrics.songinfo.AiSongIntroRequest
+import com.andsi.airlyrics.songinfo.NeteaseAuthStore
 import com.andsi.airlyrics.songinfo.NeteaseComment
 import com.andsi.airlyrics.songinfo.NeteaseCommentSort
 import com.andsi.airlyrics.songinfo.NeteaseCommentsClient
+import com.andsi.airlyrics.songinfo.NeteaseSessionSnapshot
 import com.andsi.airlyrics.songinfo.NeteaseSong
 import com.andsi.airlyrics.songinfo.WebSearchClient
 import com.andsi.airlyrics.songinfo.WebSearchConfig
@@ -27,6 +30,7 @@ import com.andsi.airlyrics.ui.model.AiIntroProgressUi
 import com.andsi.airlyrics.ui.model.AiIntroSettingsUi
 import com.andsi.airlyrics.ui.model.AiPromptUi
 import com.andsi.airlyrics.ui.model.AiSourceUi
+import com.andsi.airlyrics.ui.model.NeteaseAccountStatusUi
 import com.andsi.airlyrics.ui.model.SearchEngineUi
 import com.andsi.airlyrics.ui.model.NowPlayingTrackUi
 import com.andsi.airlyrics.ui.model.SongCommentSortUi
@@ -47,6 +51,76 @@ internal class MainNowPlayingExtras(
 ) {
     private val context = context.applicationContext
     private val handler = Handler(Looper.getMainLooper())
+    private val neteaseAuthStore = object : NeteaseAuthStore {
+        override fun load(): NeteaseSessionSnapshot? =
+            NowPlayingSettingsStore.getNeteaseAccount(this@MainNowPlayingExtras.context)?.let {
+                NeteaseSessionSnapshot(
+                    musicU = it.musicU,
+                    cookies = it.cookies,
+                    deviceId = it.deviceId,
+                    accessToken = it.accessToken,
+                    refreshToken = it.refreshToken,
+                    expireTimeMs = it.expireTimeMs
+                )
+            }
+
+        override fun save(snapshot: NeteaseSessionSnapshot) {
+            NowPlayingSettingsStore.setNeteaseAccount(
+                this@MainNowPlayingExtras.context,
+                NeteaseAccountSettings(
+                    musicU = snapshot.musicU,
+                    cookies = snapshot.cookies,
+                    deviceId = snapshot.deviceId,
+                    accessToken = snapshot.accessToken,
+                    refreshToken = snapshot.refreshToken,
+                    expireTimeMs = snapshot.expireTimeMs
+                )
+            )
+        }
+    }
+
+    init {
+        NeteaseCommentsClient.configureAuthStore(neteaseAuthStore)
+    }
+
+    fun neteaseAccountStatus(): NeteaseAccountStatusUi {
+        val account = NowPlayingSettingsStore.getNeteaseAccount(context)
+        return NeteaseAccountStatusUi(
+            loggedIn = account != null,
+            hasOpenApiToken = !account?.accessToken.isNullOrBlank()
+        )
+    }
+
+    fun completeNeteaseLogin(
+        cookies: String,
+        deliver: (Result<NeteaseAccountStatusUi>) -> Unit
+    ): UiRequestHandle {
+        val cancelled = AtomicBoolean(false)
+        val job = scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val saved = NeteaseCommentsClient.authenticateWithCookies(cookies, neteaseAuthStore)
+                    songCache.clear()
+                    firstHotPageCache.clear()
+                    NeteaseAccountStatusUi(
+                        loggedIn = true,
+                        hasOpenApiToken = saved.accessToken.isNotBlank()
+                    )
+                }
+            }
+            if (!cancelled.get()) deliver(result)
+        }
+        return UiRequestHandle {
+            cancelled.set(true)
+            job.cancel()
+        }
+    }
+
+    fun logoutNeteaseAccount() {
+        NowPlayingSettingsStore.clearNeteaseAccount(context)
+        songCache.clear()
+        firstHotPageCache.clear()
+    }
 
     fun loadComments(
         track: NowPlayingTrackUi,
@@ -73,7 +147,9 @@ internal class MainNowPlayingExtras(
                         comments = page.comments.map { it.toUi() },
                         total = page.total,
                         nextOffset = offset + page.comments.size,
-                        hasMore = page.hasMore
+                        hasMore = page.hasMore,
+                        supportsLatestSort = page.supportsLatestSort,
+                        viaOpenApi = page.viaOpenApi
                     ).also { result -> cacheKey?.let { firstHotPageCache[it] = result } }
                 }
             }

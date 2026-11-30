@@ -276,7 +276,12 @@ internal fun showConfirmSheet(
 // NetEase Cloud Music comments
 // ---------------------------------------------------------------------------------------------
 
-internal fun showCommentsSheet(host: MainUiHost, ui: Context, track: NowPlayingTrackUi) {
+internal fun showCommentsSheet(
+    host: MainUiHost,
+    ui: Context,
+    track: NowPlayingTrackUi,
+    onSessionChanged: () -> Unit = {}
+) {
     val sheet = createSheet(
         host,
         ui,
@@ -290,7 +295,38 @@ internal fun showCommentsSheet(host: MainUiHost, ui: Context, track: NowPlayingT
     val list = LinearLayout(ui).apply { orientation = LinearLayout.VERTICAL }
     val footer = FrameLayout(ui)
     val tabs = mutableMapOf<SongCommentSortUi, TextView>()
+    val tabHolders = mutableMapOf<SongCommentSortUi, View>()
     val underlines = mutableMapOf<SongCommentSortUi, View>()
+    val openApiHint = TextView(ui).apply {
+        setText(R.string.ui_comments_openapi_sort_hint)
+        textSize = 11f
+        setTextColor(scheme.outline)
+        visibility = View.GONE
+    }
+    val accountPill = TextView(ui).apply {
+        textSize = 12f
+        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        setTextColor(scheme.onSecondaryContainer)
+        background = rippleOf(scheme.onSecondaryContainer, roundedRect(scheme.secondaryContainer, host.dp(14).toFloat()))
+        setPadding(host.dp(10), host.dp(5), host.dp(10), host.dp(5))
+    }
+
+    fun updateAccountPill() {
+        val status = host.neteaseAccountStatus()
+        accountPill.text = when {
+            status.loggedIn && status.hasOpenApiToken -> host.getString(R.string.ui_netease_logged_in_openapi)
+            status.loggedIn -> host.getString(R.string.ui_netease_logged_in)
+            else -> host.getString(R.string.ui_netease_login)
+        }
+    }
+    updateAccountPill()
+    sheet.header.addView(accountPill, LinearLayout.LayoutParams(
+        LinearLayout.LayoutParams.WRAP_CONTENT,
+        LinearLayout.LayoutParams.WRAP_CONTENT
+    ).apply {
+        marginStart = host.dp(8)
+        marginEnd = host.dp(8)
+    })
 
     fun styleTabs() {
         tabs.forEach { (value, label) ->
@@ -301,7 +337,17 @@ internal fun showCommentsSheet(host: MainUiHost, ui: Context, track: NowPlayingT
         }
     }
 
-    fun load(reset: Boolean) {
+    lateinit var load: (Boolean) -> Unit
+    fun openBrowserLogin() {
+        showNeteaseLoginSheet(host, ui) {
+            updateAccountPill()
+            onSessionChanged()
+            load(true)
+        }
+    }
+    accountPill.setOnClickListener { openBrowserLogin() }
+
+    load = { reset ->
         request?.cancel()
         if (reset) {
             nextOffset = 0
@@ -315,6 +361,17 @@ internal fun showCommentsSheet(host: MainUiHost, ui: Context, track: NowPlayingT
             request = null
             footer.removeAllViews()
             result.onSuccess { page ->
+                if (!page.supportsLatestSort) {
+                    tabHolders[SongCommentSortUi.LATEST]?.visibility = View.GONE
+                    openApiHint.visibility = View.VISIBLE
+                    if (sort != SongCommentSortUi.HOT) {
+                        sort = SongCommentSortUi.HOT
+                        styleTabs()
+                    }
+                } else {
+                    tabHolders[SongCommentSortUi.LATEST]?.visibility = View.VISIBLE
+                    openApiHint.visibility = View.GONE
+                }
                 sheet.subtitle.text = host.getString(R.string.ui_comments_matched, page.matchedSong, formatCount(page.total))
                 sheet.subtitle.visibility = View.VISIBLE
                 page.comments.forEach { comment ->
@@ -325,7 +382,7 @@ internal fun showCommentsSheet(host: MainUiHost, ui: Context, track: NowPlayingT
                 when {
                     page.hasMore -> footer.addView(
                         ui.pillButton(host, scheme, host.getString(R.string.ui_comments_load_more)).apply {
-                            setOnClickListener { load(reset = false) }
+                            setOnClickListener { load(false) }
                         },
                         FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER).apply {
                             topMargin = host.dp(8)
@@ -339,9 +396,15 @@ internal fun showCommentsSheet(host: MainUiHost, ui: Context, track: NowPlayingT
                     orientation = LinearLayout.VERTICAL
                     gravity = Gravity.CENTER_HORIZONTAL
                     addView(messageView(host, ui, scheme, host.getString(R.string.ui_comments_failed, message)))
-                    addView(ui.pillButton(host, scheme, host.getString(R.string.ui_retry)).apply {
-                        setOnClickListener { load(reset = false) }
-                    })
+                    addView(actionRow(
+                        host,
+                        ui.pillButton(host, scheme, host.getString(R.string.ui_netease_login)).apply {
+                            setOnClickListener { openBrowserLogin() }
+                        },
+                        ui.pillButton(host, scheme, host.getString(R.string.ui_retry), filled = true).apply {
+                            setOnClickListener { load(false) }
+                        }
+                    ))
                 })
             }
         }
@@ -349,6 +412,7 @@ internal fun showCommentsSheet(host: MainUiHost, ui: Context, track: NowPlayingT
 
     val tabRow = LinearLayout(ui).apply {
         orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
         setPadding(host.dp(8), 0, host.dp(8), 0)
     }
     listOf(SongCommentSortUi.HOT to R.string.ui_comments_hot, SongCommentSortUi.LATEST to R.string.ui_comments_latest)
@@ -361,7 +425,7 @@ internal fun showCommentsSheet(host: MainUiHost, ui: Context, track: NowPlayingT
             val underline = View(ui).apply { background = roundedRect(scheme.primary, host.dp(1).toFloat()) }
             tabs[value] = label
             underlines[value] = underline
-            tabRow.addView(LinearLayout(ui).apply {
+            val holder = LinearLayout(ui).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER_HORIZONTAL
                 addView(label)
@@ -370,12 +434,15 @@ internal fun showCommentsSheet(host: MainUiHost, ui: Context, track: NowPlayingT
                     if (sort == value) return@setOnClickListener
                     sort = value
                     styleTabs()
-                    load(reset = true)
+                    load(true)
                 }
-            }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            }
+            tabHolders[value] = holder
+            tabRow.addView(holder, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                 marginEnd = host.dp(24)
             })
         }
+    tabRow.addView(openApiHint, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
     styleTabs()
 
     sheet.content.addView(tabRow)
@@ -383,7 +450,7 @@ internal fun showCommentsSheet(host: MainUiHost, ui: Context, track: NowPlayingT
     sheet.content.addView(list)
     sheet.content.addView(footer)
     dismissWithActivity(host, sheet.dialog) { request?.cancel() }
-    load(reset = true)
+    load(true)
     sheet.dialog.show()
 }
 

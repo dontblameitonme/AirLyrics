@@ -254,6 +254,13 @@ internal class MainActivityUiHost(
         offset: Int,
         deliver: (Result<com.andsi.airlyrics.ui.model.SongCommentsPageUi>) -> Unit
     ): com.andsi.airlyrics.ui.model.UiRequestHandle = nowPlayingExtras.loadComments(track, sort, offset, deliver)
+    override fun neteaseAccountStatus(): com.andsi.airlyrics.ui.model.NeteaseAccountStatusUi =
+        nowPlayingExtras.neteaseAccountStatus()
+    override fun completeNeteaseLogin(
+        cookies: String,
+        deliver: (Result<com.andsi.airlyrics.ui.model.NeteaseAccountStatusUi>) -> Unit
+    ): com.andsi.airlyrics.ui.model.UiRequestHandle = nowPlayingExtras.completeNeteaseLogin(cookies, deliver)
+    override fun logoutNeteaseAccount() = nowPlayingExtras.logoutNeteaseAccount()
     override fun aiIntroSettings(): com.andsi.airlyrics.ui.model.AiIntroSettingsUi = nowPlayingExtras.aiSettings()
     override fun saveAiIntroSettings(settings: com.andsi.airlyrics.ui.model.AiIntroSettingsUi) =
         nowPlayingExtras.saveAiSettings(settings)
