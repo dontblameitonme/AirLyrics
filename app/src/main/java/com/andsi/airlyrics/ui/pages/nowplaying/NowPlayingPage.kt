@@ -205,6 +205,11 @@ private class NowPlayingPageView(
         }
     }
 
+    private fun refreshCommentCount() {
+        commentCountKey = null
+        track?.let(::prefetchCommentCount)
+    }
+
     private fun showNoMedia() {
         lines = emptyList()
         commentCountKey = null
@@ -307,7 +312,10 @@ private class NowPlayingPageView(
                 ),
                 listOf(
                     NowPlayingMenuItem(host.getString(R.string.ui_theme_colors)) { showThemeSheet(host, ui) },
-                    NowPlayingMenuItem(host.getString(R.string.ui_ai_search_settings)) { showAiSettingsSheet(host, ui) }
+                    NowPlayingMenuItem(host.getString(R.string.ui_ai_search_settings)) { showAiSettingsSheet(host, ui) },
+                    NowPlayingMenuItem(host.getString(R.string.ui_netease_account)) {
+                        showNeteaseAccountSheet(host, ui) { refreshCommentCount() }
+                    }
                 ),
                 listOf(
                     NowPlayingMenuItem(host.getString(R.string.ui_media_sources)) { host.uiActions.selectPage(Page.MEDIA) },
@@ -355,27 +363,14 @@ private class NowPlayingPageView(
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
         setPadding(host.dp(12), host.dp(10), host.dp(12), host.dp(24))
-        commentsButton.setOnClickListener { track?.let { showCommentsSheet(host, ui, it) } }
+        commentsButton.setOnClickListener { track?.let { showCommentsSheet(host, ui, it) { refreshCommentCount() } } }
         previous.setOnClickListener { session?.skipToPrevious() }
         playPause.setOnClickListener { session?.togglePlayPause() }
         next.setOnClickListener { session?.skipToNext() }
         aiButton.setOnClickListener {
             track?.let { current -> showAiIntroSheet(host, ui, current, lines.joinToString("\n") { it.text }) }
         }
-        addView(slot(FrameLayout(ui).apply {
-            addView(commentsButton, LayoutParams(host.dp(44), host.dp(44), Gravity.CENTER))
-            addView(commentBadge.apply {
-                visibility = GONE
-                textSize = 9f
-                typeface = Typeface.DEFAULT_BOLD
-                setTextColor(scheme.onPrimary)
-                gravity = Gravity.CENTER
-                minWidth = host.dp(16)
-                setPadding(host.dp(4), 0, host.dp(4), 0)
-                background = roundedRect(scheme.primary, host.dp(8).toFloat())
-                isClickable = false
-            }, LayoutParams(LayoutParams.WRAP_CONTENT, host.dp(16), Gravity.TOP or Gravity.END))
-        }, wrapWidth = host.dp(64)))
+        addView(slot(aiButton))
         addView(slot(previous))
         addView(slot(playPause.apply {
             setImageResource(R.drawable.ic_air_play)
@@ -395,7 +390,20 @@ private class NowPlayingPageView(
             layoutParams = LayoutParams(host.dp(64), host.dp(64))
         }))
         addView(slot(next))
-        addView(slot(aiButton))
+        addView(slot(FrameLayout(ui).apply {
+            addView(commentsButton, LayoutParams(host.dp(44), host.dp(44), Gravity.CENTER))
+            addView(commentBadge.apply {
+                visibility = GONE
+                textSize = 9f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(scheme.onPrimary)
+                gravity = Gravity.CENTER
+                minWidth = host.dp(16)
+                setPadding(host.dp(4), 0, host.dp(4), 0)
+                background = roundedRect(scheme.primary, host.dp(8).toFloat())
+                isClickable = false
+            }, LayoutParams(LayoutParams.WRAP_CONTENT, host.dp(16), Gravity.TOP or Gravity.END))
+        }, wrapWidth = host.dp(64)))
     }
 
     /** Equal-width cell so the five controls are evenly spaced. */

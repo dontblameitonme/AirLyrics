@@ -749,4 +749,26 @@
     <string name="ui_ai_step_stopped">已停止</string>
     <string name="ui_ai_chat_system">你是歌词应用里的音乐助手，友好且专业。用户正在听《%1$s》（歌手：%2$s，专辑：%3$s）。请围绕这首歌回答问题，默认使用用户提问的语言。需要时使用短段落、Markdown 小标题或列表。不确定的事实请明确说明，不要编造。\n\n歌词：\n%4$s</string>
     <string name="ui_search_lyrics_menu">搜索歌词</string>
+    <string name="ui_netease_account">网易云音乐账号</string>
+    <string name="ui_netease_account_signed_in">已登录：%1$s</string>
+    <string name="ui_netease_account_not_signed_in">未登录</string>
+    <string name="ui_netease_account_hint">登录后将在请求网易云网页评论时携带账号 Cookie，有助于减少风控限制并加载更多评论。</string>
+    <string name="ui_netease_sign_in_chip">登录</string>
+    <string name="ui_netease_browser_login">浏览器登录</string>
+    <string name="ui_netease_relogin">重新浏览器登录</string>
+    <string name="ui_netease_paste_cookie">粘贴 Cookie</string>
+    <string name="ui_netease_sign_out">退出登录</string>
+    <string name="ui_netease_login_title">登录网易云音乐</string>
+    <string name="ui_netease_login_hint">请在下方完成登录，页面会自动检测并提取登录 Cookie。</string>
+    <string name="ui_netease_mode_desktop">桌面版网页</string>
+    <string name="ui_netease_mode_mobile">手机版网页</string>
+    <string name="ui_netease_clear_session">清除登录态</string>
+    <string name="ui_netease_capture_cookie">读取登录态</string>
+    <string name="ui_netease_status_waiting">请先在网页中完成登录；如未自动跳转，可点击“读取登录态”。</string>
+    <string name="ui_netease_status_verifying">已检测到凭证，正在验证网易云账号…</string>
+    <string name="ui_netease_status_stale">检测到旧凭证已失效，请在网页中重新登录（或点击“清除登录态”）。</string>
+    <string name="ui_netease_status_cleared">已清空网页 Cookie 与本地存储。</string>
+    <string name="ui_netease_status_no_cookie">暂未检测到 MUSIC_U 登录 Cookie，请先完成登录验证。</string>
+    <string name="ui_netease_cookie_input_hint">粘贴完整 Cookie 或 MUSIC_U 值</string>
+    <string name="ui_netease_login_failed">账号校验失败：%1$s</string>
 </resources>

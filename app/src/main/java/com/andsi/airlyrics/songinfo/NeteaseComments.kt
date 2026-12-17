@@ -37,23 +37,71 @@ internal data class NeteaseCommentPage(
     val hasMore: Boolean
 )
 
+internal fun interface NeteaseSessionProvider {
+    fun snapshot(): NeteaseSessionSnapshot
+}
+
 /**
  * Finds the NetEase Cloud Music track that matches the playing song and reads its public
- * comments. Uses the unauthenticated web endpoints; all calls are blocking.
+ * comments. Uses `weapi` endpoints (matching the web client) with `/api/` fallbacks, and
+ * forwards the signed-in NetEase session cookie when configured; all calls are blocking.
  */
 internal object NeteaseCommentsClient {
     private const val BASE = "https://music.163.com"
-    private val headers = mapOf(
-        "User-Agent" to "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Mobile Safari/537.36",
+
+    @Volatile
+    var sessionProvider: NeteaseSessionProvider = NeteaseSessionProvider { NeteaseSessionSnapshot() }
+
+    private fun headers(session: NeteaseSessionSnapshot = sessionProvider.snapshot()): Map<String, String> = mapOf(
+        "User-Agent" to NeteaseAccountVerifier.DESKTOP_USER_AGENT,
         "Referer" to "$BASE/",
-        "Accept" to "application/json"
+        "Origin" to BASE,
+        "Accept" to "application/json",
+        "Cookie" to NeteaseCookieParser.buildRequestCookieHeader(session)
     )
 
     fun findSong(title: String, artist: String, durationMs: Long): NeteaseSong? {
         val keyword = listOf(title, artist).filter { it.isNotBlank() }.joinToString(" ")
         if (keyword.isBlank()) return null
+        val session = sessionProvider.snapshot()
+        val requestHeaders = headers(session)
+        val csrfQuery = csrfQuery(session.csrf)
+
+        val weapiCloudPayload = JSONObject().apply {
+            put("s", keyword)
+            put("type", 1)
+            put("limit", 10)
+            put("offset", 0)
+            put("total", true)
+            if (session.csrf.isNotBlank()) put("csrf_token", session.csrf)
+        }
+        runCatching {
+            val body = SongInfoHttp.postForm(
+                url = "$BASE/weapi/cloudsearch/get/web$csrfQuery",
+                form = NeteaseWeapiCrypto.encrypt(weapiCloudPayload),
+                headers = requestHeaders
+            )
+            NeteaseSongMatcher.best(parseSearch(body), title, artist, durationMs)
+        }.getOrNull()?.let { return it }
+
+        val weapiSearchPayload = JSONObject().apply {
+            put("s", keyword)
+            put("type", 1)
+            put("limit", 10)
+            put("offset", 0)
+            if (session.csrf.isNotBlank()) put("csrf_token", session.csrf)
+        }
+        runCatching {
+            val body = SongInfoHttp.postForm(
+                url = "$BASE/weapi/search/get$csrfQuery",
+                form = NeteaseWeapiCrypto.encrypt(weapiSearchPayload),
+                headers = requestHeaders
+            )
+            NeteaseSongMatcher.best(parseSearch(body), title, artist, durationMs)
+        }.getOrNull()?.let { return it }
+
         val url = "$BASE/api/cloudsearch/pc?s=${URLEncoder.encode(keyword, "UTF-8")}&type=1&limit=10&offset=0"
-        val songs = parseSearch(SongInfoHttp.getText(url, headers))
+        val songs = parseSearch(SongInfoHttp.getText(url, requestHeaders))
         return NeteaseSongMatcher.best(songs, title, artist, durationMs)
     }
 
@@ -62,26 +110,54 @@ internal object NeteaseCommentsClient {
             NeteaseCommentSort.HOT -> "hotcomments"
             NeteaseCommentSort.LATEST -> "comments"
         }
-        val url = "$BASE/api/v1/resource/$path/R_SO_4_$songId?limit=$limit&offset=$offset"
-        return parseComments(SongInfoHttp.getText(url, headers), sort)
+        val rid = "R_SO_4_$songId"
+        val session = sessionProvider.snapshot()
+        val requestHeaders = headers(session)
+        val csrfQuery = csrfQuery(session.csrf)
+        val payload = JSONObject().apply {
+            put("rid", rid)
+            put("limit", limit)
+            put("offset", offset)
+            put("beforeTime", 0)
+            if (session.csrf.isNotBlank()) put("csrf_token", session.csrf)
+        }
+        val weapiResult = runCatching {
+            val body = SongInfoHttp.postForm(
+                url = "$BASE/weapi/v1/resource/$path/$rid$csrfQuery",
+                form = NeteaseWeapiCrypto.encrypt(payload),
+                headers = requestHeaders
+            )
+            parseComments(body, sort)
+        }
+        if (weapiResult.isSuccess) {
+            return weapiResult.getOrThrow()
+        }
+        val fallbackUrl = "$BASE/api/v1/resource/$path/$rid?limit=$limit&offset=$offset"
+        return parseComments(SongInfoHttp.getText(fallbackUrl, requestHeaders), sort)
     }
+
+    private fun csrfQuery(csrf: String): String =
+        if (csrf.isNotBlank()) "?csrf_token=${URLEncoder.encode(csrf, "UTF-8")}" else ""
 
     internal fun parseSearch(body: String): List<NeteaseSong> {
         val root = JSONObject(body)
+        if (root.optInt("code", 200) != 200) return emptyList()
         val songs = root.optJSONObject("result")?.optJSONArray("songs") ?: return emptyList()
         return (0 until songs.length()).mapNotNull { index ->
             val item = songs.optJSONObject(index) ?: return@mapNotNull null
-            val artists = item.optJSONArray("ar")
+            val artists = item.optJSONArray("ar") ?: item.optJSONArray("artists")
+            val album = item.optJSONObject("al") ?: item.optJSONObject("album")
+            val durationMs = item.optLong("dt").takeIf { it > 0L } ?: item.optLong("duration")
             NeteaseSong(
                 id = item.optLong("id"),
                 name = item.optString("name"),
                 artists = artists?.let { array -> (0 until array.length()).mapNotNull { array.optJSONObject(it)?.optString("name") } }
                     .orEmpty(),
-                album = item.optJSONObject("al")?.optString("name").orEmpty(),
-                durationMs = item.optLong("dt"),
+                album = album?.optString("name").orEmpty(),
+                durationMs = durationMs,
                 artistAliases = artists?.let { array ->
-                    (0 until array.length()).flatMap { index ->
-                        val artist = array.optJSONObject(index) ?: return@flatMap emptyList()
+                    (0 until array.length()).flatMap { artistIndex ->
+                        val artist = array.optJSONObject(artistIndex) ?: return@flatMap emptyList()
                         listOf("alia", "alias", "tns").flatMap { key ->
                             artist.optJSONArray(key)?.let { names -> (0 until names.length()).map { names.optString(it) } }.orEmpty()
                         }
@@ -114,7 +190,11 @@ internal object NeteaseCommentsClient {
                 repliedContent = replied?.optString("content")?.takeIf { it.isNotBlank() && it != "null" }
             )
         }
-        val more = if (sort == NeteaseCommentSort.HOT) root.optBoolean("hasMore") else root.optBoolean("more")
+        val more = if (sort == NeteaseCommentSort.HOT) {
+            root.optBoolean("hasMore")
+        } else {
+            root.optBoolean("more") || root.optBoolean("hasMore")
+        }
         return NeteaseCommentPage(comments, root.optLong("total"), more && comments.isNotEmpty())
     }
 }

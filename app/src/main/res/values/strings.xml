@@ -757,4 +757,26 @@ Word-timed TTML:
     <string name="ui_ai_step_stopped">Stopped</string>
     <string name="ui_ai_chat_system">You are a friendly, knowledgeable music assistant inside a lyrics app. The user is listening to “%1$s” by %2$s (album: %3$s). Answer questions about this song, using the language of the user\'s question by default. Use short paragraphs, small Markdown headings or lists when helpful. Say clearly when you are unsure of a fact; never make things up.\n\nLyrics:\n%4$s</string>
     <string name="ui_search_lyrics_menu">Search lyrics</string>
+    <string name="ui_netease_account">NetEase Cloud Music account</string>
+    <string name="ui_netease_account_signed_in">Signed in: %1$s</string>
+    <string name="ui_netease_account_not_signed_in">Not signed in</string>
+    <string name="ui_netease_account_hint">Signing in sends your MUSIC_U session with NetEase web comment requests to avoid rate limits and load more comments.</string>
+    <string name="ui_netease_sign_in_chip">Sign in</string>
+    <string name="ui_netease_browser_login">Browser login</string>
+    <string name="ui_netease_relogin">Re-login in browser</string>
+    <string name="ui_netease_paste_cookie">Paste cookie</string>
+    <string name="ui_netease_sign_out">Sign out</string>
+    <string name="ui_netease_login_title">Sign in to NetEase Cloud Music</string>
+    <string name="ui_netease_login_hint">Sign in below; session cookies will be captured automatically.</string>
+    <string name="ui_netease_mode_desktop">Desktop page</string>
+    <string name="ui_netease_mode_mobile">Mobile page</string>
+    <string name="ui_netease_clear_session">Clear session</string>
+    <string name="ui_netease_capture_cookie">Capture cookie</string>
+    <string name="ui_netease_status_waiting">Complete login in the page, then tap Capture if not detected.</string>
+    <string name="ui_netease_status_verifying">Cookie detected, verifying account…</string>
+    <string name="ui_netease_status_stale">Existing cookie expired or invalid. Sign in again or clear session.</string>
+    <string name="ui_netease_status_cleared">Browser cookies and storage cleared.</string>
+    <string name="ui_netease_status_no_cookie">No complete login cookie detected yet.</string>
+    <string name="ui_netease_cookie_input_hint">Paste full Cookie header or MUSIC_U value</string>
+    <string name="ui_netease_login_failed">Verification failed: %1$s</string>
 </resources>

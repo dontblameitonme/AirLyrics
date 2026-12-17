@@ -9,15 +9,20 @@ import com.andsi.airlyrics.R
 import com.andsi.airlyrics.design.theme.TonalScheme
 import com.andsi.airlyrics.settings.store.AiIntroSettings
 import com.andsi.airlyrics.settings.store.AiPromptSetting
+import com.andsi.airlyrics.settings.store.NeteaseAccountSettings
 import com.andsi.airlyrics.settings.store.NowPlayingSettingsStore
 import com.andsi.airlyrics.settings.store.WebSearchSettings
 import com.andsi.airlyrics.songinfo.AiChatMessage
 import com.andsi.airlyrics.songinfo.AiSongIntroClient
 import com.andsi.airlyrics.songinfo.AiSongIntroConfig
 import com.andsi.airlyrics.songinfo.AiSongIntroRequest
+import com.andsi.airlyrics.songinfo.NeteaseAccountVerifier
 import com.andsi.airlyrics.songinfo.NeteaseComment
 import com.andsi.airlyrics.songinfo.NeteaseCommentSort
 import com.andsi.airlyrics.songinfo.NeteaseCommentsClient
+import com.andsi.airlyrics.songinfo.NeteaseCookieParser
+import com.andsi.airlyrics.songinfo.NeteaseSessionProvider
+import com.andsi.airlyrics.songinfo.NeteaseSessionSnapshot
 import com.andsi.airlyrics.songinfo.NeteaseSong
 import com.andsi.airlyrics.songinfo.WebSearchClient
 import com.andsi.airlyrics.songinfo.WebSearchConfig
@@ -27,6 +32,7 @@ import com.andsi.airlyrics.ui.model.AiIntroProgressUi
 import com.andsi.airlyrics.ui.model.AiIntroSettingsUi
 import com.andsi.airlyrics.ui.model.AiPromptUi
 import com.andsi.airlyrics.ui.model.AiSourceUi
+import com.andsi.airlyrics.ui.model.NeteaseAccountStatusUi
 import com.andsi.airlyrics.ui.model.SearchEngineUi
 import com.andsi.airlyrics.ui.model.NowPlayingTrackUi
 import com.andsi.airlyrics.ui.model.SongCommentSortUi
@@ -47,6 +53,67 @@ internal class MainNowPlayingExtras(
 ) {
     private val context = context.applicationContext
     private val handler = Handler(Looper.getMainLooper())
+
+    init {
+        NeteaseCommentsClient.sessionProvider = NeteaseSessionProvider { currentNeteaseSnapshot() }
+    }
+
+    fun neteaseAccountStatus(): NeteaseAccountStatusUi {
+        val account = NowPlayingSettingsStore.getNeteaseAccount(context)
+        return NeteaseAccountStatusUi(loggedIn = account.isLoggedIn, nickname = account.nickname)
+    }
+
+    fun completeNeteaseLogin(
+        rawCookies: String,
+        deliver: (Result<NeteaseAccountStatusUi>) -> Unit
+    ): UiRequestHandle {
+        val cancelled = AtomicBoolean(false)
+        val job = scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val normalized = NeteaseCookieParser.normalizeManualCookieInput(rawCookies)
+                    val merged = NeteaseCookieParser.mergeCookies(normalized)
+                    val musicU = NeteaseCookieParser.extractMusicU(merged)
+                    if (musicU.isBlank()) throw IllegalStateException("Missing MUSIC_U")
+                    val csrf = NeteaseCookieParser.extractCsrf(merged)
+                    val profile = NeteaseAccountVerifier.verifyCookies(merged)
+                    NowPlayingSettingsStore.setNeteaseAccount(
+                        context,
+                        NeteaseAccountSettings(
+                            cookies = merged,
+                            musicU = musicU,
+                            csrf = csrf,
+                            nickname = profile.nickname
+                        )
+                    )
+                    songCache.clear()
+                    firstHotPageCache.clear()
+                    NeteaseAccountStatusUi(loggedIn = true, nickname = profile.nickname)
+                }
+            }
+            if (!cancelled.get()) deliver(result)
+        }
+        return UiRequestHandle {
+            cancelled.set(true)
+            job.cancel()
+        }
+    }
+
+    fun logoutNeteaseAccount() {
+        NowPlayingSettingsStore.clearNeteaseAccount(context)
+        songCache.clear()
+        firstHotPageCache.clear()
+    }
+
+    private fun currentNeteaseSnapshot(): NeteaseSessionSnapshot {
+        val account = NowPlayingSettingsStore.getNeteaseAccount(context)
+        return NeteaseSessionSnapshot(
+            musicU = account.musicU,
+            csrf = account.csrf,
+            rawCookies = account.cookies,
+            nickname = account.nickname
+        )
+    }
 
     fun loadComments(
         track: NowPlayingTrackUi,

@@ -749,4 +749,26 @@
     <string name="ui_ai_step_stopped">已停止</string>
     <string name="ui_ai_chat_system">你是歌詞應用程式裡的音樂助手，友善且專業。使用者正在聽《%1$s》（歌手：%2$s，專輯：%3$s）。請圍繞這首歌回答問題，預設使用使用者提問的語言。需要時使用短段落、Markdown 小標題或清單。不確定的事實請明確說明，不要編造。\n\n歌詞：\n%4$s</string>
     <string name="ui_search_lyrics_menu">搜尋歌詞</string>
+    <string name="ui_netease_account">網易雲音樂帳號</string>
+    <string name="ui_netease_account_signed_in">已登入：%1$s</string>
+    <string name="ui_netease_account_not_signed_in">未登入</string>
+    <string name="ui_netease_account_hint">登入後將在請求網易雲網頁評論時攜帶帳號 Cookie，有助於減少風控限制並載入更多評論。</string>
+    <string name="ui_netease_sign_in_chip">登入</string>
+    <string name="ui_netease_browser_login">瀏覽器登入</string>
+    <string name="ui_netease_relogin">重新瀏覽器登入</string>
+    <string name="ui_netease_paste_cookie">貼上 Cookie</string>
+    <string name="ui_netease_sign_out">登出</string>
+    <string name="ui_netease_login_title">登入網易雲音樂</string>
+    <string name="ui_netease_login_hint">請在下方完成登入，頁面會自動偵測並擷取登入 Cookie。</string>
+    <string name="ui_netease_mode_desktop">桌面版網頁</string>
+    <string name="ui_netease_mode_mobile">手機版網頁</string>
+    <string name="ui_netease_clear_session">清除登入狀態</string>
+    <string name="ui_netease_capture_cookie">讀取登入狀態</string>
+    <string name="ui_netease_status_waiting">請先在網頁中完成登入；若未自動跳轉，可點選「讀取登入狀態」。</string>
+    <string name="ui_netease_status_verifying">已偵測到憑證，正在驗證網易雲帳號…</string>
+    <string name="ui_netease_status_stale">偵測到舊憑證已失效，請在網頁中重新登入（或點選「清除登入狀態」）。</string>
+    <string name="ui_netease_status_cleared">已清空網頁 Cookie 與本機儲存空間。</string>
+    <string name="ui_netease_status_no_cookie">暫未偵測到 MUSIC_U 登入 Cookie，請先完成登入驗證。</string>
+    <string name="ui_netease_cookie_input_hint">貼上完整 Cookie 或 MUSIC_U 值</string>
+    <string name="ui_netease_login_failed">帳號驗證失敗：%1$s</string>
 </resources>

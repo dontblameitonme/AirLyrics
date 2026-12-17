@@ -276,7 +276,12 @@ internal fun showConfirmSheet(
 // NetEase Cloud Music comments
 // ---------------------------------------------------------------------------------------------
 
-internal fun showCommentsSheet(host: MainUiHost, ui: Context, track: NowPlayingTrackUi) {
+internal fun showCommentsSheet(
+    host: MainUiHost,
+    ui: Context,
+    track: NowPlayingTrackUi,
+    onAccountChanged: () -> Unit = {}
+) {
     val sheet = createSheet(
         host,
         ui,
@@ -339,16 +344,59 @@ internal fun showCommentsSheet(host: MainUiHost, ui: Context, track: NowPlayingT
                     orientation = LinearLayout.VERTICAL
                     gravity = Gravity.CENTER_HORIZONTAL
                     addView(messageView(host, ui, scheme, host.getString(R.string.ui_comments_failed, message)))
-                    addView(ui.pillButton(host, scheme, host.getString(R.string.ui_retry)).apply {
-                        setOnClickListener { load(reset = false) }
+                    addView(LinearLayout(ui).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.CENTER
+                        addView(ui.pillButton(host, scheme, host.getString(R.string.ui_retry)).apply {
+                            setOnClickListener { load(reset = false) }
+                        })
+                        if (!host.neteaseAccountStatus().loggedIn) {
+                            addView(ui.pillButton(host, scheme, host.getString(R.string.ui_netease_sign_in_chip), filled = true).apply {
+                                setOnClickListener {
+                                    showNeteaseAccountSheet(host, ui) {
+                                        onAccountChanged()
+                                        load(reset = true)
+                                    }
+                                }
+                            }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                                marginStart = host.dp(8)
+                            })
+                        }
                     })
                 })
             }
         }
     }
 
+    val accountChip = TextView(ui).apply {
+        textSize = 12f
+        setPadding(host.dp(10), host.dp(4), host.dp(10), host.dp(4))
+        maxLines = 1
+        ellipsize = TextUtils.TruncateAt.END
+        background = rippleOf(scheme.primary, roundedRect(scheme.surfaceContainerHighest, host.dp(14).toFloat()))
+    }
+    fun updateAccountChip() {
+        val status = host.neteaseAccountStatus()
+        if (status.loggedIn) {
+            accountChip.text = status.nickname
+            accountChip.setTextColor(scheme.primary)
+        } else {
+            accountChip.setText(R.string.ui_netease_sign_in_chip)
+            accountChip.setTextColor(scheme.onSurfaceVariant)
+        }
+    }
+    updateAccountChip()
+    accountChip.setOnClickListener {
+        showNeteaseAccountSheet(host, ui) {
+            updateAccountChip()
+            onAccountChanged()
+            load(reset = true)
+        }
+    }
+
     val tabRow = LinearLayout(ui).apply {
         orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
         setPadding(host.dp(8), 0, host.dp(8), 0)
     }
     listOf(SongCommentSortUi.HOT to R.string.ui_comments_hot, SongCommentSortUi.LATEST to R.string.ui_comments_latest)
@@ -376,6 +424,8 @@ internal fun showCommentsSheet(host: MainUiHost, ui: Context, track: NowPlayingT
                 marginEnd = host.dp(24)
             })
         }
+    tabRow.addView(View(ui), LinearLayout.LayoutParams(0, 0, 1f))
+    tabRow.addView(accountChip, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
     styleTabs()
 
     sheet.content.addView(tabRow)

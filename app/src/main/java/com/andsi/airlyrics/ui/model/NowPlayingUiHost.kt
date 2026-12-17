@@ -74,6 +74,11 @@ internal data class SongCommentsPageUi(
     val hasMore: Boolean
 )
 
+internal data class NeteaseAccountStatusUi(
+    val loggedIn: Boolean,
+    val nickname: String
+)
+
 internal data class AiPromptUi(
     val id: String,
     val name: String,
@@ -130,6 +135,10 @@ internal interface NowPlayingUiHost {
         offset: Int,
         deliver: (Result<SongCommentsPageUi>) -> Unit
     ): UiRequestHandle
+
+    fun neteaseAccountStatus(): NeteaseAccountStatusUi
+    fun completeNeteaseLogin(rawCookies: String, deliver: (Result<NeteaseAccountStatusUi>) -> Unit): UiRequestHandle
+    fun logoutNeteaseAccount()
 
     fun aiIntroSettings(): AiIntroSettingsUi
     fun saveAiIntroSettings(settings: AiIntroSettingsUi)

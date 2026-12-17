@@ -755,4 +755,26 @@ TTML de tiempo por palabra:
     <string name="ui_ai_step_stopped">Detenido</string>
     <string name="ui_ai_chat_system">Eres un asistente musical amable y experto dentro de una app de letras. El usuario está escuchando «%1$s» de %2$s (álbum: %3$s). Responde preguntas sobre esta canción, usando por defecto el idioma de la pregunta. Usa párrafos cortos, pequeños títulos Markdown o listas cuando ayude. Indica claramente si no estás seguro de un dato; no inventes nada.\n\nLetra:\n%4$s</string>
     <string name="ui_search_lyrics_menu">Buscar letras</string>
+    <string name="ui_netease_account">Cuenta de NetEase Cloud Music</string>
+    <string name="ui_netease_account_signed_in">Sesión iniciada: %1$s</string>
+    <string name="ui_netease_account_not_signed_in">Sin iniciar sesión</string>
+    <string name="ui_netease_account_hint">Iniciar sesión envía tu cookie de sesión con las solicitudes web de NetEase para reducir bloqueos y cargar más comentarios.</string>
+    <string name="ui_netease_sign_in_chip">Iniciar sesión</string>
+    <string name="ui_netease_browser_login">Iniciar en navegador</string>
+    <string name="ui_netease_relogin">Volver a iniciar sesión</string>
+    <string name="ui_netease_paste_cookie">Pegar cookie</string>
+    <string name="ui_netease_sign_out">Cerrar sesión</string>
+    <string name="ui_netease_login_title">Iniciar sesión en NetEase Cloud Music</string>
+    <string name="ui_netease_login_hint">Inicia sesión abajo; las cookies se capturarán automáticamente.</string>
+    <string name="ui_netease_mode_desktop">Versión escritorio</string>
+    <string name="ui_netease_mode_mobile">Versión móvil</string>
+    <string name="ui_netease_clear_session">Limpiar sesión</string>
+    <string name="ui_netease_capture_cookie">Capturar cookie</string>
+    <string name="ui_netease_status_waiting">Completa el inicio de sesión en la página y pulsa Capturar si no se detecta.</string>
+    <string name="ui_netease_status_verifying">Cookie detectada, verificando cuenta…</string>
+    <string name="ui_netease_status_stale">La cookie anterior caducó o no es válida. Vuelve a iniciar sesión o limpia la sesión.</string>
+    <string name="ui_netease_status_cleared">Cookies y almacenamiento del navegador borrados.</string>
+    <string name="ui_netease_status_no_cookie">Aún no se detecta ninguna cookie de inicio de sesión.</string>
+    <string name="ui_netease_cookie_input_hint">Pega la cabecera Cookie completa o el valor MUSIC_U</string>
+    <string name="ui_netease_login_failed">Error de verificación: %1$s</string>
 </resources>

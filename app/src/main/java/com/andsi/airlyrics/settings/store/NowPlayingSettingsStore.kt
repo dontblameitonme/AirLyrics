@@ -37,6 +37,16 @@ data class WebSearchSettings(
     val customHeaderValue: String
 )
 
+data class NeteaseAccountSettings(
+    val cookies: String,
+    val musicU: String,
+    val csrf: String,
+    val nickname: String
+) {
+    val isLoggedIn: Boolean
+        get() = musicU.isNotBlank() && cookies.isNotBlank()
+}
+
 /**
  * Preferences for the in-app lyrics page: translation visibility, the AI endpoint, prompts and
  * web search. API keys are encrypted with an Android Keystore AES-GCM key and app data is
@@ -63,6 +73,12 @@ object NowPlayingSettingsStore {
     private const val KEY_CUSTOM_URL = "customSearchUrl"
     private const val KEY_CUSTOM_HEADER_NAME = "customSearchHeaderName"
     private const val KEY_CUSTOM_HEADER_VALUE = "customSearchHeaderValueEncrypted"
+    private const val KEY_NETEASE_COOKIES = "neteaseCookiesEncrypted"
+    private const val KEY_NETEASE_MUSIC_U = "neteaseMusicUEncrypted"
+    private const val KEY_NETEASE_CSRF = "neteaseCsrfEncrypted"
+    private const val KEY_NETEASE_NICKNAME = "neteaseNickname"
+    private const val PREFIX_ENCRYPTED = "enc:"
+    private const val PREFIX_PLAIN = "plain:"
     const val DEFAULT_SEARCH_ENGINE = "bing"
     val DEFAULT_ENABLED_ENGINES = setOf("bing", "google")
     const val DEFAULT_SEARCH_COUNT = 5
@@ -166,6 +182,69 @@ object NowPlayingSettingsStore {
             putString(KEY_CUSTOM_HEADER_NAME, settings.customHeaderName.trim())
             if (header == null) remove(KEY_CUSTOM_HEADER_VALUE) else putString(KEY_CUSTOM_HEADER_VALUE, header)
         }
+    }
+
+    fun getNeteaseAccount(context: Context): NeteaseAccountSettings {
+        val preferences = store(context)
+        return NeteaseAccountSettings(
+            cookies = preferences.getString(KEY_NETEASE_COOKIES)?.let(::unprotectSecret).orEmpty(),
+            musicU = preferences.getString(KEY_NETEASE_MUSIC_U)?.let(::unprotectSecret).orEmpty(),
+            csrf = preferences.getString(KEY_NETEASE_CSRF)?.let(::unprotectSecret).orEmpty(),
+            nickname = preferences.getString(KEY_NETEASE_NICKNAME).orEmpty()
+        )
+    }
+
+    fun setNeteaseAccount(context: Context, account: NeteaseAccountSettings) {
+        val protectedCookies = account.cookies.trim().takeIf { it.isNotEmpty() }?.let(::protectSecret)
+        val protectedMusicU = account.musicU.trim().takeIf { it.isNotEmpty() }?.let(::protectSecret)
+        val protectedCsrf = account.csrf.trim().takeIf { it.isNotEmpty() }?.let(::protectSecret)
+        val nickname = account.nickname.trim()
+        store(context).edit(commit = true) {
+            if (protectedCookies == null) remove(KEY_NETEASE_COOKIES) else putString(KEY_NETEASE_COOKIES, protectedCookies)
+            if (protectedMusicU == null) remove(KEY_NETEASE_MUSIC_U) else putString(KEY_NETEASE_MUSIC_U, protectedMusicU)
+            if (protectedCsrf == null) remove(KEY_NETEASE_CSRF) else putString(KEY_NETEASE_CSRF, protectedCsrf)
+            if (nickname.isEmpty()) remove(KEY_NETEASE_NICKNAME) else putString(KEY_NETEASE_NICKNAME, nickname)
+        }
+    }
+
+    fun clearNeteaseAccount(context: Context) {
+        store(context).edit(commit = true) {
+            remove(KEY_NETEASE_COOKIES)
+            remove(KEY_NETEASE_MUSIC_U)
+            remove(KEY_NETEASE_CSRF)
+            remove(KEY_NETEASE_NICKNAME)
+        }
+    }
+
+    private fun protectSecret(plain: String): String? {
+        // Probe AndroidKeyStore before touching Cipher.getInstance so Robolectric's JVM doesn't initialize JCE providers needlessly.
+        val key = runCatching { secretKey() }.getOrNull()
+        if (key != null) {
+            return runCatching {
+                val cipher = Cipher.getInstance(TRANSFORMATION)
+                cipher.init(Cipher.ENCRYPT_MODE, key)
+                val iv = Base64.encodeToString(cipher.iv, Base64.NO_WRAP)
+                val data = Base64.encodeToString(cipher.doFinal(plain.toByteArray(Charsets.UTF_8)), Base64.NO_WRAP)
+                "$PREFIX_ENCRYPTED$iv:$data"
+            }.getOrNull()
+        }
+        return "$PREFIX_PLAIN${Base64.encodeToString(plain.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)}"
+    }
+
+    private fun unprotectSecret(stored: String): String? {
+        if (stored.startsWith(PREFIX_PLAIN)) {
+            return runCatching {
+                String(Base64.decode(stored.removePrefix(PREFIX_PLAIN), Base64.NO_WRAP), Charsets.UTF_8)
+            }.getOrNull()
+        }
+        val payload = stored.removePrefix(PREFIX_ENCRYPTED)
+        val (iv, data) = payload.split(':', limit = 2).takeIf { it.size == 2 } ?: return null
+        val key = runCatching { secretKey() }.getOrNull() ?: return null
+        return runCatching {
+            val cipher = Cipher.getInstance(TRANSFORMATION)
+            cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, Base64.decode(iv, Base64.NO_WRAP)))
+            String(cipher.doFinal(Base64.decode(data, Base64.NO_WRAP)), Charsets.UTF_8)
+        }.getOrNull()
     }
 
     private fun secretKey(): SecretKey {

@@ -3,6 +3,11 @@ package com.andsi.airlyrics.ui.pages.nowplaying
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Canvas
+import android.graphics.LinearGradient
+import android.graphics.Paint
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffXfermode
+import android.graphics.Shader
 import android.graphics.Typeface
 import android.text.Layout
 import android.text.StaticLayout
@@ -42,6 +47,9 @@ internal class LyricsStageView(context: Context) : View(context) {
     }
     private val footerPaint = TextPaint(TextPaint.ANTI_ALIAS_FLAG).apply {
         textSize = 12f * scaledDensity
+    }
+    private val edgeFadePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN)
     }
     private val horizontalPadding = 28f * density
     private val lineGap = 22f * density
@@ -147,6 +155,19 @@ internal class LyricsStageView(context: Context) : View(context) {
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
+        edgeFadePaint.shader = if (h > 0) {
+            LinearGradient(
+                0f,
+                0f,
+                0f,
+                h.toFloat(),
+                intArrayOf(0x00000000, 0xFF000000.toInt(), 0xFF000000.toInt(), 0x00000000),
+                floatArrayOf(0f, EDGE_FADE_TOP_FRACTION, EDGE_FADE_BOTTOM_FRACTION, 1f),
+                Shader.TileMode.CLAMP
+            )
+        } else {
+            null
+        }
         relayout()
         scrollY = targetScrollFor(max(activeIndex, 0))
     }
@@ -179,6 +200,7 @@ internal class LyricsStageView(context: Context) : View(context) {
         val untimed = isUntimed()
         if (!untimed) advanceScroll()
         val activeCenter = laidOut.getOrNull(activeIndex)?.let { it.top + it.height / 2f }
+        val layer = canvas.saveLayer(0f, 0f, width.toFloat(), height.toFloat(), null)
         for ((index, item) in laidOut.withIndex()) {
             val top = item.top - scrollY
             if (top + item.height < -lineGap || top > height + lineGap) continue
@@ -210,6 +232,10 @@ internal class LyricsStageView(context: Context) : View(context) {
                 canvas.restore()
             }
         }
+        edgeFadePaint.shader?.let {
+            canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), edgeFadePaint)
+        }
+        canvas.restoreToCount(layer)
         if (!untimed && isFollowing() && abs(scrollY - targetScrollFor(max(activeIndex, 0))) > 0.5f) {
             postInvalidateOnAnimation()
         }
@@ -229,16 +255,25 @@ internal class LyricsStageView(context: Context) : View(context) {
     private fun isFollowing(): Boolean = !userScrolling && System.currentTimeMillis() >= resumeFollowAtMs
 
     private fun targetScrollFor(index: Int): Float {
+        if (isUntimed()) return minScroll()
         val item = laidOut.getOrNull(index) ?: return minScroll()
         return item.top + item.height / 2f - height * FOCUS_FRACTION
     }
 
-    private fun minScroll(): Float = -height * FOCUS_FRACTION
+    internal fun minScroll(): Float =
+        if (isUntimed()) -max(16f * density, height * EDGE_FADE_TOP_FRACTION)
+        else -height * FOCUS_FRACTION
 
-    private fun maxScroll(): Float {
+    internal fun maxScroll(): Float {
         val footerBottom = footerLayout?.let { footerTop + it.height } ?: 0f
         val linesBottom = laidOut.lastOrNull()?.let { it.top + it.height } ?: 0f
-        return max(footerBottom, linesBottom) - height * FOCUS_FRACTION
+        val contentBottom = max(footerBottom, linesBottom)
+        return if (isUntimed()) {
+            val bottomPadding = max(16f * density, height * (1f - EDGE_FADE_BOTTOM_FRACTION))
+            max(minScroll(), contentBottom + bottomPadding - height)
+        } else {
+            contentBottom - height * FOCUS_FRACTION
+        }
     }
 
     private fun relayout() {
@@ -263,6 +298,7 @@ internal class LyricsStageView(context: Context) : View(context) {
             footerTop = top + lineGap * 0.5f
             StaticLayout.Builder.obtain(credit, 0, credit.length, footerPaint, width)
                 .setAlignment(Layout.Alignment.ALIGN_NORMAL)
+                .setHyphenationFrequency(Layout.HYPHENATION_FREQUENCY_NONE)
                 .setIncludePad(false)
                 .build()
         }
@@ -272,11 +308,14 @@ internal class LyricsStageView(context: Context) : View(context) {
         StaticLayout.Builder.obtain(text, 0, text.length, paint, width)
             .setAlignment(alignment)
             .setLineSpacing(0f, 1.1f)
+            .setHyphenationFrequency(Layout.HYPHENATION_FREQUENCY_NONE)
             .setIncludePad(false)
             .build()
 
     companion object {
         private const val FOCUS_FRACTION = 0.36f
+        private const val EDGE_FADE_TOP_FRACTION = 0.07f
+        private const val EDGE_FADE_BOTTOM_FRACTION = 0.91f
         private const val INACTIVE_SCALE = 0.94f
         private const val SCROLL_EASE_PER_SECOND = 7.5f
         private const val RESUME_FOLLOW_DELAY_MS = 2_500L
