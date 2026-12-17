@@ -71,14 +71,7 @@ internal data class SongCommentsPageUi(
     val comments: List<SongCommentUi>,
     val total: Long,
     val nextOffset: Int,
-    val hasMore: Boolean,
-    val supportsLatestSort: Boolean = true,
-    val viaOpenApi: Boolean = false
-)
-
-internal data class NeteaseAccountStatusUi(
-    val loggedIn: Boolean,
-    val hasOpenApiToken: Boolean
+    val hasMore: Boolean
 )
 
 internal data class AiPromptUi(
@@ -137,13 +130,6 @@ internal interface NowPlayingUiHost {
         offset: Int,
         deliver: (Result<SongCommentsPageUi>) -> Unit
     ): UiRequestHandle
-
-    fun neteaseAccountStatus(): NeteaseAccountStatusUi
-    fun completeNeteaseLogin(
-        cookies: String,
-        deliver: (Result<NeteaseAccountStatusUi>) -> Unit
-    ): UiRequestHandle
-    fun logoutNeteaseAccount()
 
     fun aiIntroSettings(): AiIntroSettingsUi
     fun saveAiIntroSettings(settings: AiIntroSettingsUi)
