@@ -1,6 +1,7 @@
 package com.andsi.airlyrics.floating
 
 import com.andsi.airlyrics.lyrics.NowPlayingLyricsHub
+import com.andsi.airlyrics.lyrics.NowPlayingLyricsStatus
 
 import com.andsi.airlyrics.core.model.LyricsSearchMode
 import com.andsi.airlyrics.lyrics.LyricsSearchCoordinator
@@ -84,11 +85,15 @@ internal fun FloatingLyricsService.handleLyricsChanged(change: LyricsChange) {
 }
 
 internal fun FloatingLyricsService.clearLyricsState(message: () -> String) {
+    val previousSong = if (!currentMedia.isEmpty) currentMedia.toSongIdentity() else null
     lastPlaybackLyricsKey = null
     lastLookupSpotifyTrackId = null
     automaticOnlineLookupSuppressedSong = null
     activeLyricsLookupRequestKey = null
     lyricsLookupRunner.cancelActive()
+    if (previousSong != null && NowPlayingLyricsHub.entryFor(previousSong)?.status == NowPlayingLyricsStatus.LOADING) {
+        NowPlayingLyricsHub.invalidate(previousSong)
+    }
     renderer.clear()
     renderer.show(message)
     resetLyricsAvailability()
@@ -123,6 +128,11 @@ internal fun FloatingLyricsService.loadLyricsForSong(
             if (activeLyricsLookupRequestKey == LyricsLookupRequestKey(completedLookupRequestKey)) {
                 activeLyricsLookupRequestKey = null
                 applyLyricsResult(result = result, media = media)
+            } else if (activeLyricsLookupRequestKey == null) {
+                val mediaSong = media.toSongIdentity()
+                if (NowPlayingLyricsHub.entryFor(mediaSong)?.status == NowPlayingLyricsStatus.LOADING) {
+                    NowPlayingLyricsHub.invalidate(mediaSong)
+                }
             }
         }
     )

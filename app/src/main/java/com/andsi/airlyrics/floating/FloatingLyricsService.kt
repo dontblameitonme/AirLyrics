@@ -27,6 +27,8 @@ import com.andsi.airlyrics.lyrics.LyricsLookupCancellationToken
 import com.andsi.airlyrics.lyrics.LyricsLookupRunner
 import com.andsi.airlyrics.lyrics.LyricsProviderResult
 import com.andsi.airlyrics.lyrics.LyricsRepository
+import com.andsi.airlyrics.lyrics.NowPlayingLyricsHub
+import com.andsi.airlyrics.lyrics.NowPlayingLyricsStatus
 import com.andsi.airlyrics.media.CurrentMediaBroadcast
 import com.andsi.airlyrics.media.NotificationListenerDemand
 import com.andsi.airlyrics.media.displayText
@@ -286,6 +288,12 @@ open class FloatingLyricsService : Service() {
         displayScopeMonitor?.close()
         displayScopeMonitor = null
         activeLyricsLookupRequestKey = null
+        if (!currentMedia.isEmpty) {
+            val currentSong = SongIdentity(currentMedia.title, currentMedia.artist, currentMedia.album, currentMedia.durationMs)
+            if (NowPlayingLyricsHub.entryFor(currentSong)?.status == NowPlayingLyricsStatus.LOADING) {
+                NowPlayingLyricsHub.invalidate(currentSong)
+            }
+        }
         lyricsLookupRunner.shutdown()
         runCatching { unregisterReceiver(mediaReceiver) }
         runCatching { unregisterReceiver(lyricsChangedReceiver) }

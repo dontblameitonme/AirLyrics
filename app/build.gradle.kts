@@ -105,8 +105,8 @@ android {
         minSdk = 26
         //noinspection OldTargetApi
         targetSdk = 36
-        versionCode = 26
-        versionName = "1.2.11-lyricspage.4"
+        versionCode = 27
+        versionName = "1.2.11-lyricspage.5"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         ndk {
