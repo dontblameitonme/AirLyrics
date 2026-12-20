@@ -1,3 +1,7 @@
+> This repository is a custom patched edition of [AirLyrics](https://github.com/AirLyrics/AirLyrics), adding an in-app lyrics page, NetEase weapi browser login with cookie capture, adjusted lyrics edge fade, swapped bottom buttons, and lifecycle/loading fixes.
+
+---
+
 <!--suppress HtmlDeprecatedAttribute -->
 <div align="center">
 
